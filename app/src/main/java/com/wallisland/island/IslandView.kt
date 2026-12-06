@@ -236,7 +236,8 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
         val r = d / 2f * p.coerceIn(0f, 1.15f)
         bubbleRect.set(cx - d / 2f, cy - d / 2f, cx + d / 2f, cy + d / 2f)
         pill.shader = null
-        pill.alpha = (255 * a * p.coerceIn(0f, 1f)).roundToInt()
+        val glass = if (prefs.glassAllOver) opacity() else 1f
+        pill.alpha = (255 * a * p.coerceIn(0f, 1f) * glass).roundToInt()
         canvas.drawCircle(cx, cy, r, pill)
         val alpha = (255 * a * ((p - 0.5f) * 2f).coerceIn(0f, 1f)).roundToInt()
         if (alpha <= 0) return
@@ -308,6 +309,10 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
     private val titlePaint = textPaint(Look.monoBold(context), 14f, Look.WHITE)
     private val bodyPaint = textPaint(Look.mono(context), 12f, Look.GREY)
     private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val chipPaint = textPaint(Look.monoBold(context), 11.5f, Look.WHITE)
+
+    /** The secondary text colour: plain grey, or a brighter one on a see-through island. */
+    private var greyText = Look.GREY
     private val box = RectF()
     private val pillRect = RectF()
 
@@ -343,7 +348,26 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
     // ---- Public API ------------------------------------------------------------------------------------
 
     fun applyPrefs() {
+        applyLegibility()
         resolve()
+    }
+
+    private fun opacity() = prefs.opacity.coerceIn(MIN_OPACITY, 100) / 100f
+
+    /**
+     * On a see-through island, white text and dots get a soft dark halo so they stay readable over a white
+     * page or a bright wallpaper.
+     */
+    private fun applyLegibility() {
+        val see = opacity() < 0.8f
+        val r = if (see) context.dp(if (prefs.glassAllOver) 2.4f else 1.6f) else 0f
+        for (p in listOf(titlePaint, bodyPaint, labelPaint, bigDotPaint, glyphPaint, chipPaint)) {
+            if (r > 0f) p.setShadowLayer(r, 0f, context.dp(0.4f), 0xB0000000.toInt()) else p.clearShadowLayer()
+        }
+        // Secondary grey text a step brighter on glass, where whatever is behind lightens the pill.
+        greyText = if (see) SEE_THROUGH_GREY else Look.GREY
+        bodyPaint.color = greyText
+        labelPaint.color = greyText
     }
 
     /** Briefly force the pill visible so size/position sliders give live feedback. */
@@ -840,14 +864,21 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
         val cx = width / 2f
         pillRect.set(cx - w / 2f, 0f, cx + w / 2f, h)
         val r = min(h / 2f, context.dp(38f))
-        val opacity = prefs.opacity.coerceIn(40, 100) / 100f
-        pill.alpha = (255 * a).roundToInt()
-        pill.shader = if (opacity < 1f) glassShader(opacity) else null
+        // The small pill is exactly as see-through as set; as it opens into a card (a notification, the
+        // player) it firms up halfway toward solid, so longer text stays readable over busy pages.
+        val set = opacity()
+        val grow = ((h - context.dp(prefs.height.toFloat())) / context.dp(40f)).coerceIn(0f, 1f)
+        val opacity = set + (1f - set) * 0.5f * grow
+        val allOver = prefs.glassAllOver && opacity < 1f
+        // Glass all over: one even tint, status-bar strip included. Otherwise the strip stays nearly solid
+        // (so status-bar icons don't bleed through the header) and only the part below it is see-through.
+        pill.shader = if (opacity < 1f && !allOver) glassShader(opacity) else null
+        pill.alpha = (255 * a * if (allOver) opacity else 1f).roundToInt()
         canvas.drawRoundRect(pillRect, r, r, pill)
         if (opacity < 1f) {
             // A faint hairline keeps a see-through island's edge crisp over busy backgrounds.
             rim.strokeWidth = context.dp(0.8f)
-            rim.alpha = (255 * a * 0.14f).roundToInt()
+            rim.alpha = (255 * a * if (allOver) 0.22f else 0.14f).roundToInt()
             val inset = rim.strokeWidth / 2f
             box.set(pillRect.left + inset, pillRect.top + inset, pillRect.right - inset, pillRect.bottom - inset)
             canvas.drawRoundRect(box, r - inset, r - inset, rim)
@@ -1354,12 +1385,12 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
             val lt = fmt(pos)
             val rt = "-" + fmt(dur - pos)
             val tw = labelPaint.measureText("-00:00")
-            labelPaint.color = if (scrubbing) Look.WHITE else Look.GREY
+            labelPaint.color = if (scrubbing) Look.WHITE else greyText
             labelPaint.alpha = alpha
             drawText(canvas, lt, pillRect.left + pad, barY, tw, labelPaint, centerY = true)
             val rw = labelPaint.measureText(rt)
             drawText(canvas, rt, pillRect.right - pad - rw, barY, rw + 1f, labelPaint, centerY = true)
-            labelPaint.color = Look.GREY
+            labelPaint.color = greyText
             labelPaint.alpha = alpha
             barL = pillRect.left + pad + tw + context.dp(8f)
             barR = pillRect.right - pad - tw - context.dp(8f)
@@ -2380,7 +2411,6 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
     private class Chip(val label: String, val action: NoticeAction, val replyText: String?, val typed: Boolean = false)
 
     private val chipHits = ArrayList<Pair<RectF, Chip>>()
-    private val chipPaint by lazy { textPaint(Look.monoBold(context), 11.5f, Look.WHITE) }
 
     private fun chipsFor(n: Notice): List<Chip> {
         val out = ArrayList<Chip>()
@@ -2688,6 +2718,11 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
 
     companion object {
         private const val SKIP_MS = 10_000L
+
+        private val SEE_THROUGH_GREY = 0xFFC4C4C4.toInt()
+
+        /** The lowest island opacity the slider allows. */
+        const val MIN_OPACITY = 20
         private const val CALL_CARD_MS = 6_000L
 
         /** The volume bar's "stream" when it drives a Cast / Connect device instead of the phone. */

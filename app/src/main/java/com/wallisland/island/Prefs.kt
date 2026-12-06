@@ -135,6 +135,9 @@ class Prefs(context: Context) {
     /** Background opacity of the island, in percent. */
     var opacity by int("opacity", DEFAULT_OPACITY)
 
+    /** See-through everywhere, the status-bar strip included (otherwise that strip stays nearly solid). */
+    var glassAllOver by bool("glass_all_over", true)
+
     /** Idle pill size in dp. */
     var width by int("width", DEFAULT_WIDTH)
     var height by int("height", DEFAULT_HEIGHT)

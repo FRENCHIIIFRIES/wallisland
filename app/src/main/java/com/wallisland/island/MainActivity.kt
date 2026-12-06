@@ -489,7 +489,12 @@ class MainActivity : Activity() {
         card.addView(sliderRow("Height", 18, 48, prefs.height, "dp") { prefs.height = it })
         card.addView(sliderRow("Move left / right", -60, 60, prefs.offsetX, "dp") { prefs.offsetX = it })
         card.addView(sliderRow("Move up / down", -30, 40, prefs.offsetY, "dp") { prefs.offsetY = it })
-        card.addView(sliderRow("Opacity", 40, 100, prefs.opacity, "%") { prefs.opacity = it })
+        card.addView(sliderRow("Opacity", IslandView.MIN_OPACITY, 100, prefs.opacity, "%") { prefs.opacity = it })
+        card.addView(toggleRow(
+            "Glass all over",
+            "See-through everywhere, top strip included. Off keeps the strip solid so status icons don't show through",
+            prefs.glassAllOver,
+        ) { prefs.glassAllOver = it })
         card.addView(sliderRow("Notification time", 2, 10, prefs.noticeSeconds, "s", live = false) { prefs.noticeSeconds = it })
         val reset = pillButton(this, "Reset size") {
             prefs.width = Prefs.DEFAULT_WIDTH; prefs.height = Prefs.DEFAULT_HEIGHT

@@ -141,8 +141,11 @@ design language: black, white, one red, and dots everywhere.
 - A Quick Settings tile to switch it on and off.
 - It hides for full-screen video and games, in landscape, and while the camera or a voice recorder
   is in use (but stays during video and voice calls). Each can be turned off.
-- **Opacity** slider (85% by default): the island is slightly see-through, with a near-solid top strip
-  so status-bar icons never show through behind it.
+- **Opacity** slider (20–100%, 85% by default) and **Glass all over** (on by default): the whole island
+  is see-through, top strip included. Turn Glass all over off to keep the strip near-solid so status-bar
+  icons never show through behind it. On glass, text and dots get a soft dark halo and secondary text
+  is brighter, and opened cards (notifications, the player) firm up halfway toward solid so longer
+  text stays readable over busy pages.
 - It centres on the front-camera cut-out automatically. Settings shows exactly where it found the
   camera, and **Fit to camera** sizes the pill around it. You can fine-tune everything with live
   preview.
