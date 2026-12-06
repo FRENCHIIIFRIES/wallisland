@@ -79,7 +79,11 @@ class WakeWord(private val svc: IslandService) {
             log = "No speech recognition on this phone"
             return
         }
-        svc.micForeground(true)
+        // The microphone service has to be granted while one of our screens is up; this asks for it.
+        if (!svc.ensureMicForWake()) {
+            log = "Getting the microphone…"
+            return
+        }
         val r = try {
             if (onDevice && Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isOnDeviceRecognitionAvailable(svc)) {
                 SpeechRecognizer.createOnDeviceSpeechRecognizer(svc)
@@ -96,23 +100,56 @@ class WakeWord(private val svc: IslandService) {
         listen()
     }
 
+    /** Loudest sound in this session, to tell "nobody spoke" from "the phone gives us silence". */
+    private var loudest = -100f
+    private var silentSessions = 0
+    private var lastHeard = ""
+
     private fun listen() {
         val r = recognizer ?: return
         woke = false
+        loudest = -100f
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, svc.packageName)
+        if (onDevice && Build.VERSION.SDK_INT >= 33) {
+            // One long session that reports each phrase, instead of restarting (and clicking) every few
+            // seconds of silence.
+            intent.putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS)
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, SESSION_MS)
+        }
         try {
-            r.startListening(
-                Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                    .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                    .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, svc.packageName),
-            )
+            r.startListening(intent)
             listening = true
-            log = "Listening for “${Prefs(svc).wakeName}”" + if (onDevice) " (on the phone)" else ""
+            status()
         } catch (_: Exception) {
             again(2_000)
         }
+    }
+
+    private fun status() {
+        val name = Prefs(svc).wakeName
+        log = when {
+            silentSessions >= 3 -> "Hearing only silence: the phone may be keeping the mic from the island"
+            lastHeard.isNotEmpty() -> "Listening for “$name” · last heard “$lastHeard”"
+            else -> "Listening for “$name”" + if (onDevice) " (on the phone)" else ""
+        }
+    }
+
+    /** A phrase came in without the name: note it for Settings and keep listening. */
+    private fun heardOther(texts: List<String>) {
+        texts.firstOrNull()?.takeIf { it.isNotBlank() }?.let { lastHeard = it.take(40) }
+        if (loudest > 1f) silentSessions = 0
+        status()
+    }
+
+    /** End of a session that didn't wake it: was there any sound at all? */
+    private fun sessionOver() {
+        if (loudest < -1f) silentSessions++ else silentSessions = 0
+        status()
     }
 
     private fun again(ms: Long) {
@@ -125,6 +162,7 @@ class WakeWord(private val svc: IslandService) {
         override fun onReadyForSpeech(params: Bundle?) { errors = 0 }
         override fun onBeginningOfSpeech() {}
         override fun onRmsChanged(rmsdB: Float) {
+            if (rmsdB > loudest) loudest = rmsdB
             if (woke) svc.voiceLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f))
         }
         override fun onBufferReceived(buffer: ByteArray?) {}
@@ -145,12 +183,36 @@ class WakeWord(private val svc: IslandService) {
             val texts = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
             val rest = texts.firstNotNullOfOrNull { after(it, Prefs(svc).wakeName) }
             if (rest == null && !woke) {
+                heardOther(texts)
+                sessionOver()
                 again(RESTART_MS)
                 return
             }
             // Heard the name: hand over to the assistant (which listens again if nothing followed it).
             stop()
             svc.wakeCommand(rest.orEmpty())
+        }
+
+        /** Segmented sessions (Android 13+): each phrase as it ends. */
+        override fun onSegmentResults(segmentResults: Bundle) {
+            val texts = segmentResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+            val rest = texts.firstNotNullOfOrNull { after(it, Prefs(svc).wakeName) }
+            if (rest == null && !woke) {
+                heardOther(texts)
+                return
+            }
+            stop()
+            svc.wakeCommand(rest.orEmpty())
+        }
+
+        override fun onEndOfSegmentedSession() {
+            if (woke) {
+                stop()
+                svc.wakeCommand("")
+                return
+            }
+            sessionOver()
+            again(RESTART_MS)
         }
 
         override fun onError(error: Int) {
@@ -160,7 +222,10 @@ class WakeWord(private val svc: IslandService) {
                 return
             }
             when (error) {
-                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> again(RESTART_MS)
+                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                    sessionOver()
+                    again(RESTART_MS)
+                }
                 // The on-device recogniser doesn't have this language: use the regular one.
                 12, 13 -> {
                     onDevice = false
@@ -185,6 +250,7 @@ class WakeWord(private val svc: IslandService) {
     companion object {
         private const val CHECK_MS = 3_000L
         private const val RESTART_MS = 150L
+        private const val SESSION_MS = 60_000L
 
         /**
          * If [text] contains the wake [name] (or something that sounds close: "Emma", "Ema", "Emmah"), the

@@ -84,6 +84,9 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 6) Steps.start(applicationContext)
+        if (requestCode == REQ_WAKE_MIC && grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            IslandService.current?.let { it.micForeground(true); it.wake.update() }
+        }
         refresh()
     }
 
@@ -94,6 +97,11 @@ class MainActivity : Activity() {
         // Android only gives location to the app on screen, so note it now for the island's weather.
         Weather.locate(this)
         IslandService.current?.refreshPopups()
+        // This screen is up, which is when Android lets the island become a microphone service for the
+        // wake word.
+        if (prefs.wakeWord && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            IslandService.current?.let { it.micForeground(true); it.wake.update() }
+        }
     }
 
     /** A vibration kind with its Soft / Sharp / Off style; choosing one plays it. */
@@ -993,14 +1001,37 @@ class MainActivity : Activity() {
         ) { prefs.naturalVoice = it })
         card.addView(divider())
         lateinit var voiceRow: View
-        fun voiceText() = prefs.naturalVoiceName.replaceFirstChar { it.uppercase() } +
-            " · tap for the next voice\n" + Speaker.log
+        fun setVoiceSub(text: String) {
+            ((voiceRow as? LinearLayout)?.getChildAt(0) as? LinearLayout)?.let { (it.getChildAt(1) as? TextView)?.text = text }
+        }
+        fun voiceText(): String = if (Speaker.naturalAvailable(this)) {
+            "Natural · " + prefs.naturalVoiceName.replaceFirstChar { it.uppercase() } + " · tap for the next voice\n" + Speaker.log
+        } else {
+            "Phone voice · " + prefs.phoneVoice.ifEmpty { "the best installed" } + " · tap for the next voice\n" + Speaker.log
+        }
         voiceRow = linkRow("Voice", voiceText()) {
-            val all = Groq.VOICES
-            prefs.naturalVoiceName = all[(all.indexOf(prefs.naturalVoiceName) + 1) % all.size]
-            ((voiceRow as? LinearLayout)?.getChildAt(0) as? LinearLayout)?.let { (it.getChildAt(1) as? TextView)?.text = voiceText() }
-            Speaker.speak(this, "Hi, I'm ${prefs.wakeName}. This is how I sound.") {
-                ((voiceRow as? LinearLayout)?.getChildAt(0) as? LinearLayout)?.let { (it.getChildAt(1) as? TextView)?.text = voiceText() }
+            val sample = "Hi, I'm ${prefs.wakeName}. This is how I sound."
+            if (Speaker.naturalAvailable(this)) {
+                val all = Groq.VOICES
+                prefs.naturalVoiceName = all[(all.indexOf(prefs.naturalVoiceName) + 1) % all.size]
+                Speaker.retryNatural()
+                setVoiceSub(voiceText())
+                Speaker.speak(this, sample) {
+                    setVoiceSub(voiceText())
+                    // Groq said no: say why, and where to fix it.
+                    if (Speaker.log.startsWith("Natural voice:")) naturalVoiceProblem(Speaker.log)
+                }
+            } else {
+                Speaker.phoneVoices(this) { voices ->
+                    if (voices.isEmpty()) {
+                        toast("The phone has no other voices. Add some in Android's text-to-speech settings")
+                        return@phoneVoices
+                    }
+                    val i = voices.indexOf(prefs.phoneVoice)
+                    prefs.phoneVoice = voices[(i + 1) % voices.size]
+                    setVoiceSub(voiceText())
+                    Speaker.speak(this, sample) { setVoiceSub(voiceText()) }
+                }
             }
         }
         card.addView(voiceRow)
@@ -1019,6 +1050,10 @@ class MainActivity : Activity() {
             prefs.wakeWord = it
             if (it && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_WAKE_MIC)
+            } else if (it) {
+                IslandService.current?.let { s -> s.micForeground(true); s.wake.update() }
+            } else {
+                IslandService.current?.micForeground(false)
             }
         })
         card.addView(divider())
@@ -1092,6 +1127,27 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("Close", null)
             .show()
+    }
+
+    /** Groq wouldn't make the natural voice: explain, and offer the fix when it's the model's terms. */
+    private fun naturalVoiceProblem(log: String) {
+        val terms = log.contains("terms", ignoreCase = true)
+        val b = android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Natural voice didn't work")
+            .setMessage(
+                log.removePrefix("Natural voice: ") + "\n\n" + if (terms) {
+                    "Groq asks you to accept the voice model's terms once. Tap Open Groq, accept, then try again."
+                } else {
+                    "Until then the phone's own voice is used. Turn off Natural voice to pick a phone voice instead."
+                },
+            )
+            .setNegativeButton("OK", null)
+        if (terms) {
+            b.setPositiveButton("Open Groq") { _, _ ->
+                startSafely(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://console.groq.com/playground?model=canopylabs%2Forpheus-v1-english")))
+            }
+        }
+        b.show()
     }
 
     /** A key that was just copied in AI Studio, so Paste key can fill it in. */

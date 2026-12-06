@@ -56,17 +56,46 @@ object Speaker {
         speakPhone(ctx, clean, done)
     }
 
-    private fun useNatural(ctx: Context, text: String): Boolean {
+    /** After Groq refuses the natural voice (a bad key, terms not accepted…), skip it for a while. */
+    @Volatile private var naturalBrokenUntil = 0L
+
+    /** Whether the natural voice would be tried (for Settings). */
+    fun naturalAvailable(ctx: Context): Boolean {
         val p = Prefs(ctx)
-        // Orpheus speaks English.
-        return p.naturalVoice && p.groqKey.isNotBlank() && Locale.getDefault().language == "en" && !Ai.maybeForeign(text)
+        return p.naturalVoice && p.groqKey.isNotBlank() && Locale.getDefault().language == "en"
     }
 
-    private fun speakPhone(ctx: Context, clean: String, done: (() -> Unit)?) {
+    private fun useNatural(ctx: Context, text: String): Boolean =
+        naturalAvailable(ctx) && !Ai.maybeForeign(text) && System.currentTimeMillis() > naturalBrokenUntil
+
+    /** Settings changed the voice: try the natural one again straight away. */
+    fun retryNatural() {
+        naturalBrokenUntil = 0L
+    }
+
+    /** The phone's installed voices for its language, by name; [done] runs on the main thread. */
+    fun phoneVoices(ctx: Context, done: (List<String>) -> Unit) {
+        withEngine(ctx) { t ->
+            val want = Locale.getDefault()
+            val list = try {
+                t?.voices.orEmpty()
+                    .filter { it.locale.language == want.language }
+                    .filter { !it.features.orEmpty().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) }
+                    .sortedWith(compareByDescending<android.speech.tts.Voice> { it.quality }.thenBy { it.name })
+                    .map { it.name }
+            } catch (_: Exception) {
+                emptyList()
+            }
+            done(list)
+        }
+    }
+
+    /** Runs [then] once the phone's speech engine is ready (with null if it isn't available). */
+    private fun withEngine(ctx: Context, then: (TextToSpeech?) -> Unit) {
         val app = ctx.applicationContext
         when {
             tts == null -> {
-                pending = clean to done
+                engineWaiters += then
                 tts = TextToSpeech(app) { status ->
                     main.post {
                         initDone = true
@@ -76,16 +105,48 @@ object Speaker {
                         if (p != null) {
                             if (ready) say(app, p.first, p.second) else p.second?.invoke()
                         }
+                        val w = engineWaiters.toList()
+                        engineWaiters.clear()
+                        w.forEach { it(if (ready) tts else null) }
                     }
                 }
             }
-            // Still starting up: this replaces whatever was waiting.
-            !initDone -> {
-                pending?.second?.invoke()
-                pending = clean to done
+            !initDone -> engineWaiters += then
+            else -> then(if (ready) tts else null)
+        }
+    }
+
+    private val engineWaiters = ArrayList<(TextToSpeech?) -> Unit>()
+
+    /** Puts the voice chosen in Settings (or the best one) on the engine, if it changed. */
+    private fun applyVoice(ctx: Context) {
+        val t = tts ?: return
+        val want = Prefs(ctx).phoneVoice
+        if (want == appliedVoice) return
+        appliedVoice = want
+        try {
+            val v = t.voices.orEmpty().firstOrNull { it.name == want } ?: bestVoice(t)
+            if (v != null) t.voice = v
+        } catch (_: Exception) {
+        }
+    }
+
+    private var appliedVoice: String? = null
+
+    private fun speakPhone(ctx: Context, clean: String, done: (() -> Unit)?) {
+        val app = ctx.applicationContext
+        // Anything still waiting for the engine to start is replaced by this.
+        pending?.second?.invoke()
+        pending = null
+        withEngine(app) { t ->
+            if (t == null) {
+                log = "The phone has no text-to-speech voice"
+                done?.invoke()
+                return@withEngine
             }
-            !ready -> done?.invoke()
-            else -> say(app, clean, done)
+            applyVoice(app)
+            log = "Phone voice (" + (try { t.voice?.name } catch (_: Exception) { null } ?: "default") + ")"
+            say(app, clean, done)
         }
     }
 
@@ -106,7 +167,7 @@ object Speaker {
             t.setAudioAttributes(attributes)
             val r = t.setLanguage(Locale.getDefault())
             if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) t.setLanguage(Locale.US)
-            bestVoice(t)?.let { t.voice = it }
+            appliedVoice = null
             t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
                 override fun onDone(utteranceId: String?) = end(utteranceId)
@@ -254,6 +315,7 @@ object Speaker {
                     val f = files.get(i)
                     if (f == null) {
                         log = "Natural voice: " + (failed.get() ?: "too slow") + ". Used the phone's voice."
+                        if (failed.get() != null) naturalBrokenUntil = System.currentTimeMillis() + 10 * 60_000L
                         // Nothing said yet: say it all with the phone's voice; otherwise say the rest.
                         val rest = parts.drop(i).joinToString(" ")
                         finished()

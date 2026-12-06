@@ -181,7 +181,11 @@ island, is sent to that service to answer.
   hotwords to the phone's own assistant, so this listens with the phone's speech recognition (on the
   phone itself where supported) while the screen is on and the island is showing; it pauses with the
   screen off, during calls, in Battery Saver and while the camera or a recorder is in use. It costs some
-  battery, and Android shows its mic dot while it listens. Timers, the stopwatch, torch, volume, brightness, ringer
+  battery, and Android shows its mic dot while it listens. Settings → *Assistant's name* shows what it
+  last heard, which helps if it isn't catching the name.
+- **How it gets the mic.** Android only lets the app on screen use the microphone, so while the island
+  listens an invisible one-pixel screen sits on top (taps go straight through it), and the island's
+  service runs as a microphone service for the wake word. Timers, the stopwatch, torch, volume, brightness, ringer
   mode, music controls, notes ("remind me to buy milk"), opening apps, calling contacts, weather and
   web searches are understood on the phone itself, no key needed. Anything else goes to Gemini, which
   either maps it to one of those actions or answers in a sentence or two. Needs the microphone (and

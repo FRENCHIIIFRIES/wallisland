@@ -194,23 +194,66 @@ class IslandService : Service(), IslandHub.Listener, IslandView.Host,
             .build()
     }
 
-    private var micForeground = false
+    /** The service currently counts as a microphone service (see [micForeground]). */
+    var micForegroundActive = false
+        private set
 
     /**
      * While the island listens, the service also counts as a microphone service, which is how Android lets
-     * an app without a screen of its own use the mic. Asked for only while the island is on screen (Android
-     * allows it then); if it's refused, the assistant falls back to its card.
+     * an app without a screen of its own use the mic. Android only grants it while one of the app's screens
+     * is up, so [MicActivity] is put on screen (invisibly) at those moments. With the wake word on it's
+     * kept, so the wake word can keep listening.
      */
-    fun micForeground(on: Boolean) {
-        if (Build.VERSION.SDK_INT < 30 || micForeground == on) return
-        try {
+    fun micForeground(on: Boolean): Boolean {
+        if (Build.VERSION.SDK_INT < 30) return true
+        if (!on && prefs.wakeWord) return micForegroundActive
+        if (micForegroundActive == on) return true
+        return try {
             val base = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
             val type = if (on) base or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else base
             startForeground(NOTIF_ID, foregroundNotification(), type)
-            micForeground = on
+            micForegroundActive = on
+            true
         } catch (_: Exception) {
-            // Not allowed right now; the speech service may still hear us through the accessibility service.
+            false
         }
+    }
+
+    /** What [MicActivity] was opened for, until it says it's on screen. */
+    private var pendingMic: String? = null
+    private var micGrantAt = 0L
+
+    /** [MicActivity] is on screen: the microphone is ours. Start whatever was waiting for it. */
+    fun micActivityReady(mode: String) {
+        micForeground(true)
+        when (mode) {
+            MicActivity.MODE_TALK, MicActivity.MODE_SONG -> if (pendingMic == mode) {
+                pendingMic = null
+                if (mode == MicActivity.MODE_SONG) assistant.song() else assistant.talk()
+            }
+            else -> main.postDelayed({ wake.update() }, 500)
+        }
+    }
+
+    /** Listening is over: the invisible screen can go. */
+    fun micDone() {
+        MicActivity.done()
+    }
+
+    /**
+     * Makes sure the wake word can use the mic: becomes a microphone service now if Android allows it, else
+     * pops the invisible screen up for a moment to be allowed (at most every couple of minutes).
+     */
+    fun ensureMicForWake(): Boolean {
+        if (micForegroundActive || Build.VERSION.SDK_INT < 30) return true
+        if (micForeground(true) && micForegroundActive) return true
+        val locked = getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true
+        val now = SystemClock.elapsedRealtime()
+        if (!locked && now - micGrantAt > 120_000) {
+            micGrantAt = now
+            MicActivity.start(this, MicActivity.MODE_GRANT)
+        }
+        return false
     }
 
     // ---- Talking to the island ---------------------------------------------------------------------------
@@ -227,11 +270,19 @@ class IslandService : Service(), IslandHub.Listener, IslandView.Host,
             if (!prefs.voiceInIsland || view == null || !view.canShowVoice()) {
                 assistant.close()
                 VoiceActivity.open(this, song)
-            } else if (song) {
-                assistant.song()
-            } else {
-                assistant.talk()
+                return@Runnable
             }
+            // Put the invisible mic screen up and start once it's there (or carry on without it if it
+            // doesn't come up).
+            val mode = if (song) MicActivity.MODE_SONG else MicActivity.MODE_TALK
+            pendingMic = mode
+            if (!MicActivity.start(this, mode)) pendingMic = null
+            main.postDelayed({
+                if (pendingMic == mode) {
+                    pendingMic = null
+                    if (song) assistant.song() else assistant.talk()
+                }
+            }, if (pendingMic == null) 0L else 1_200L)
         }
         if (wasListening) main.postDelayed(go, 250) else go.run()
     }

@@ -89,6 +89,11 @@ class Prefs(context: Context) {
         get() = sp.getString("natural_voice_name", "hannah") ?: "hannah"
         set(v) = sp.edit().putString("natural_voice_name", v).apply()
 
+    /** The phone text-to-speech voice picked in Settings (by name); empty for the best installed one. */
+    var phoneVoice: String
+        get() = sp.getString("phone_voice", "") ?: ""
+        set(v) = sp.edit().putString("phone_voice", v).apply()
+
     /** Say the assistant's name to wake it (while the screen is on). */
     var wakeWord by bool("wake_word", false)
     var wakeName: String

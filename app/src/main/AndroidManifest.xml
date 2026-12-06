@@ -89,6 +89,17 @@
             android:windowSoftInputMode="stateAlwaysVisible|adjustResize" />
 
         <activity
+            android:name=".MicActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:launchMode="singleInstance"
+            android:showWhenLocked="true"
+            android:theme="@style/Theme.Wallisland.Invisible"
+            tools:targetApi="27" />
+
+        <activity
             android:name=".VoiceActivity"
             android:exported="false"
             android:excludeFromRecents="true"

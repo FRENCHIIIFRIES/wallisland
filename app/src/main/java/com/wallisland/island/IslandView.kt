@@ -2058,16 +2058,27 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
         if (mood == PetMood.EXCITED && petAct != PetAct.NONE && petAct != PetAct.PETTED) endPetAct(now)
         val el = now - petActAt
         when (petAct) {
-            PetAct.NONE -> if (mood == PetMood.IDLE && now >= petNextAct && petMoodOverride == null) {
+            PetAct.NONE -> if (now >= petNextAct && petMoodOverride == null && mood != PetMood.EXCITED) {
                 val roll = petRandom.nextInt(100)
-                val act = when {
-                    roll < 30 && maxX >= 4 -> PetAct.WANDER
-                    roll < 48 && maxX >= 3 -> PetAct.BALL
-                    roll < 66 -> PetAct.BUG
-                    roll < 82 -> PetAct.BLEP
-                    else -> PetAct.YAWN
+                val act = when (mood) {
+                    // Asleep: now and then a stretch and a yawn, then back to sleep.
+                    PetMood.SLEEPING -> if (roll < 40) PetAct.YAWN else null
+                    // Low battery: it mopes about, and yawns.
+                    PetMood.HUNGRY -> when {
+                        roll < 50 && maxX >= 4 -> PetAct.WANDER
+                        roll < 80 -> PetAct.YAWN
+                        else -> null
+                    }
+                    // Charging (happy) or just hanging out: anything goes.
+                    else -> when {
+                        roll < 28 && maxX >= 4 -> PetAct.WANDER
+                        roll < 48 && maxX >= 3 -> PetAct.BALL
+                        roll < 66 -> PetAct.BUG
+                        roll < 82 -> PetAct.BLEP
+                        else -> PetAct.YAWN
+                    }
                 }
-                startPetAct(act, now, maxX)
+                if (act != null) startPetAct(act, now, maxX) else endPetAct(now)
             }
             PetAct.WANDER -> {
                 if (petX != petGoal) {
@@ -3419,9 +3430,9 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
             ".#######.",
         )
         private const val PET_EXCITED_MS = 6_000L
-        private const val PET_FIRST_ACT_MS = 8_000L
-        private const val PET_ACT_GAP_MS = 9_000L
-        private const val PET_ACT_GAP_RANDOM_MS = 16_000
+        private const val PET_FIRST_ACT_MS = 3_000L
+        private const val PET_ACT_GAP_MS = 5_000L
+        private const val PET_ACT_GAP_RANDOM_MS = 8_000
         private const val PET_STEP_MS = 160L
 
         /** A little fish for its snack; 'o' is the eye. */
