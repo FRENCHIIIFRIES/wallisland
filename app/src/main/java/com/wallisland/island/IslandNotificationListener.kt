@@ -161,6 +161,7 @@ class IslandNotificationListener : NotificationListenerService() {
             actions = actionsOf(n),
             color = iconColor(sbn.packageName) ?: n.color,
             postedAt = sbn.postTime,
+            conversation = conversation(extras),
         ) to popUp
     }
 
@@ -398,6 +399,19 @@ class IslandNotificationListener : NotificationListenerService() {
     }.take(3)
 
     /** For messaging-style notifications, show the newest message rather than "3 new messages". */
+    /** A chat's recent messages as "Sender: text" lines, oldest first, at most ten. */
+    private fun conversation(extras: android.os.Bundle): List<String> {
+        @Suppress("DEPRECATION")
+        val msgs = extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: return emptyList()
+        return msgs.takeLast(10).mapNotNull { m ->
+            val b = m as? android.os.Bundle ?: return@mapNotNull null
+            val text = b.getCharSequence("text")?.toString()?.trim().orEmpty()
+            if (text.isEmpty()) return@mapNotNull null
+            val sender = b.getCharSequence("sender")?.toString()?.trim().orEmpty()
+            if (sender.isEmpty()) text else "$sender: $text"
+        }
+    }
+
     private fun lastMessage(extras: android.os.Bundle): String? {
         @Suppress("DEPRECATION")
         val msgs = extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: return null

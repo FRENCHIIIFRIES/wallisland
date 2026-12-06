@@ -504,6 +504,11 @@ class IslandService : Service(), IslandHub.Listener, IslandView.Host,
         }
     }
 
+    /** Time, battery, steps and weather, as the double-tap shows them. */
+    fun peek() {
+        island?.showPeek()
+    }
+
     /** A reply typed in the reply card went out. */
     fun showSent() {
         island?.showStatus(Glyph.CHECK, "SENT", true)
@@ -650,6 +655,25 @@ class IslandService : Service(), IslandHub.Listener, IslandView.Host,
     }
 
     override fun batteryLevel(): Int = batteryLevel
+
+    override fun isCharging(): Boolean = charging
+
+    /** Swipe on the empty pill: Back, or (Recents twice, quickly) the last app. Needs the accessibility service. */
+    override fun navigate(back: Boolean) {
+        val a11y = IslandAccessibilityService.instance
+        if (a11y == null) {
+            toast("Pill gestures need \"Show above status bar\" (Accessibility) turned on")
+            return
+        }
+        if (back) {
+            a11y.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        } else {
+            a11y.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS)
+            main.postDelayed({
+                a11y.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS)
+            }, 180)
+        }
+    }
 
     // ---- Volume in the island ----------------------------------------------------------------------------
 
@@ -970,6 +994,8 @@ class IslandService : Service(), IslandHub.Listener, IslandView.Host,
                 setBrightness(0)
             }
             IslandView.Quick.TIMER -> Unit // the island opens its timer panel itself
+            IslandView.Quick.TALK -> VoiceActivity.open(this)
+            IslandView.Quick.SONG -> VoiceActivity.open(this, song = true)
             IslandView.Quick.RECENT -> Unit // handled by the island itself
         }
         island?.refreshQuick()

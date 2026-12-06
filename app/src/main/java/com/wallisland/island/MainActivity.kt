@@ -63,6 +63,7 @@ class MainActivity : Activity() {
         buildSetup(col)
         buildTry(col)
         buildShow(col)
+        buildAi(col)
         buildBehaviour(col)
         buildSize(col)
         buildEssentialKey(col)
@@ -368,6 +369,10 @@ class MainActivity : Activity() {
         card.addView(toggleRow("Car mode", "Big music controls when connected to your car or Android Auto", prefs.carMode) { prefs.carMode = it })
         card.addView(divider())
         card.addView(linkRow("Pinned note", "A short note on the island. Long-press to see it and tick it off") { ReplyActivity.openNote(this) })
+        card.addView(divider())
+        card.addView(toggleRow("Dot pet", "A tiny creature in the idle pill: sleeps at night, hungry on low battery", prefs.dotPet) { prefs.dotPet = it })
+        card.addView(divider())
+        card.addView(toggleRow("Pill gestures", "Swipe the empty pill left for Back, right for the last app; triple-tap for the torch", prefs.pillGestures) { prefs.pillGestures = it })
         card.addView(divider())
         card.addView(toggleRow("Split island", "Music and a timer at once? The second gets its own bubble", prefs.splitIsland) { prefs.splitIsland = it })
         card.addView(divider())
@@ -911,6 +916,91 @@ class MainActivity : Activity() {
         true
     } catch (_: Exception) {
         false
+    }
+
+    // ---- AI (Google Gemini) ----------------------------------------------------------------------------
+
+    private lateinit var aiKeyRow: View
+
+    private fun aiKeyText(): String {
+        if (prefs.geminiKey.isBlank()) return "Paste a free key from Google AI Studio to turn on the features below"
+        val model = Gemini.currentModel(this).ifEmpty { "picked on first use" }
+        return "Key saved · model: $model\n${Gemini.log}"
+    }
+
+    private fun buildAi(col: LinearLayout) {
+        col.addView(sectionLabel("AI · GOOGLE GEMINI"))
+        val card = card()
+        aiKeyRow = linkRow("Google AI key", aiKeyText()) { editGeminiKey() }
+        card.addView(aiKeyRow)
+        card.addView(divider())
+        card.addView(toggleRow("Smart replies & summaries", "Three replies that fit the message, and one line for long chats", prefs.aiReplies) { prefs.aiReplies = it })
+        card.addView(divider())
+        card.addView(toggleRow("Translate messages", "Messages in another language are translated on the island", prefs.aiTranslate) { prefs.aiTranslate = it })
+        card.addView(divider())
+        card.addView(linkRow("Song ID key (optional)", if (prefs.auddToken.isBlank()) "A few songs a day work without one; an AudD key gives more" else "AudD key saved") {
+            editText("AudD key", "From dashboard.audd.io (free trial). Leave empty to use the few free tries a day, then Gemini.", prefs.auddToken) {
+                prefs.auddToken = it
+                recreate()
+            }
+        })
+        col.addView(card)
+        col.addView(hint(
+            "With a key, the text of messages that get smart replies, summaries or translation is sent to Google's " +
+                "Gemini API (your own account) to work them out. Nothing is sent without a key. Voice answers and " +
+                "song recognition use it too.",
+        ))
+    }
+
+    /** Paste the key; it's checked against Google straight away, which also picks the model. */
+    private fun editGeminiKey() {
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Google AI key")
+            .setMessage("Free from Google AI Studio: sign in, tap \"Create API key\", copy it, and paste it here.")
+            .setPositiveButton("Get a key") { _, _ ->
+                startSafely(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://aistudio.google.com/api-keys")))
+            }
+            .setNeutralButton("Paste key") { _, _ ->
+                editText("Google AI key", "Starts with AIza…", prefs.geminiKey) { key ->
+                    prefs.geminiKey = key
+                    prefs.geminiModel = ""
+                    if (key.isBlank()) { refreshAiRow(); return@editText }
+                    toast("Checking the key…")
+                    Thread {
+                        val msg = try {
+                            "Works · using ${Gemini.test(this)}"
+                        } catch (e: Exception) {
+                            e.message ?: "Couldn't check the key"
+                        }
+                        runOnUiThread { toast(msg); refreshAiRow() }
+                    }.start()
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun refreshAiRow() {
+        (((aiKeyRow as? LinearLayout)?.getChildAt(0) as? LinearLayout)?.getChildAt(1) as? TextView)?.text = aiKeyText()
+    }
+
+    /** A one-line text prompt in the app's dialog style. */
+    private fun editText(title: String, hintText: String, current: String, onSave: (String) -> Unit) {
+        val input = android.widget.EditText(this).apply {
+            setText(current)
+            hint = hintText
+            setSingleLine()
+            setTextColor(Look.WHITE)
+            setHintTextColor(Look.GREY)
+            typeface = Look.mono(context)
+            setPadding(dp(20), dp(16), dp(20), dp(16))
+        }
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(title)
+            .setView(input)
+            .setPositiveButton("Save") { _, _ -> onSave(input.text.toString().trim()) }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun toast(msg: String) = android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()

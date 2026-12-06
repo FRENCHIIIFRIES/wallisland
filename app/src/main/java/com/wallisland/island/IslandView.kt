@@ -43,6 +43,12 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
         /** Battery percent for the double-tap peek, or -1. */
         fun batteryLevel(): Int
 
+        /** Plugged in right now (the pet is happy while it charges). */
+        fun isCharging(): Boolean
+
+        /** Pill gestures: Back, or jump to the last app. */
+        fun navigate(back: Boolean)
+
         /** Sets [stream] to [level] (dragging the volume bar) and returns the level it ended up at. */
         fun setVolume(stream: Int, level: Int): Int
 
@@ -73,11 +79,11 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
 
     enum class Quick(val title: String) {
         TORCH("Torch"), RINGER("Sound mode"), VOLUME("Volume"), BRIGHTNESS("Brightness"), TIMER("Timers and stopwatch"),
-        RECENT("Recent notifications"), ROTATE("Rotation lock");
+        TALK("Talk to the island"), SONG("What song is this?"), RECENT("Recent notifications"), ROTATE("Rotation lock");
 
         companion object {
             const val MAX = 5
-            val DEFAULT = listOf(TORCH, VOLUME, BRIGHTNESS, TIMER, RECENT)
+            val DEFAULT = listOf(TORCH, VOLUME, BRIGHTNESS, TIMER, TALK)
 
             fun parse(csv: String): List<Quick> =
                 csv.split(',').mapNotNull { raw ->
@@ -422,6 +428,8 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
         handler.removeCallbacks(unlockGaveUp)
         IslandHub.unlockLog += ": played"
         showTransient(Transient.UnlockT(now), 1700)
+        // The pet perks up to greet you once the lock has opened.
+        petExcitedAt = now + 1700
         // A little hop as the lock springs open.
         handler.postDelayed({ springScale.target = 1.07f; kick() }, 380)
         handler.postDelayed({ springScale.target = 1f; kick() }, 520)
@@ -485,10 +493,13 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
     fun showNotice(notice: Notice) {
         if (!prefs.showNotifications || hidden || !screenOn) return
         noticeAvatar = notice.avatar?.let { PictureArt(it, grayscale = prefs.dotArt) }
-        // Room for a second line of message when it needs one.
-        val bigW = min(resources.displayMetrics.widthPixels - context.dp(24f), context.dp(360f))
-        val textW = bigW - context.dp(16f + 40f + 12f + 20f).toFloat()
-        noticeExtra = if (wrap(notice.text.replace('\n', ' '), bodyPaint, textW, 2).size > 1) context.dp(16f).toFloat() else 0f
+        // Gemini's take (replies, summary, translation): instant if already worked out, else on its way.
+        aiResult = Ai.cached(notice)
+        if (aiResult == null && Ai.worthAsking(context, notice)) {
+            aiPending = notice.key
+            Ai.analyze(context, notice) { r -> onAi(r) }
+        }
+        measureNotice(notice)
         // Buttons need a moment longer to reach.
         val extra = if (notice.actions.isNotEmpty()) 3000L else 0L
         showTransient(Transient.NoticeT(notice), prefs.noticeSeconds * 1000L + extra)
@@ -497,7 +508,44 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
             edgeColor = if (notice.color != 0 && android.graphics.Color.alpha(notice.color) > 0) brighten(notice.color) else Look.accent
         }
         Haptics.notice(context)
+        petExcitedAt = SystemClock.uptimeMillis()
     }
+
+    /** Gemini's answer for a notification: shown if that notification is still up, with a little more time. */
+    private fun onAi(r: Ai.Result) {
+        if (aiPending == r.key) aiPending = null
+        val t = transient as? Transient.NoticeT ?: return
+        if (t.notice.key != r.key) return
+        aiResult = r
+        measureNotice(t.notice)
+        handler.removeCallbacks(transientTimeout)
+        handler.postDelayed(transientTimeout, max(4000L, prefs.noticeSeconds * 1000L))
+        resolve()
+        invalidate()
+    }
+
+    /** Gemini's result for this notification, if it has one. */
+    private fun aiFor(n: Notice) = aiResult?.takeIf { it.key == n.key }
+
+    /** What the card says: the translation, else a summary of a long message or chat, else the message. */
+    private fun noticeBody(n: Notice): String {
+        val ai = aiFor(n)
+        return when {
+            ai != null && ai.translation.isNotEmpty() -> ai.translation
+            ai != null && ai.summary.isNotEmpty() -> "✦ " + ai.summary
+            else -> n.text
+        }
+    }
+
+    /** Room for a second line of message when it needs one. */
+    private fun measureNotice(n: Notice) {
+        val bigW = min(resources.displayMetrics.widthPixels - context.dp(24f), context.dp(360f))
+        val textW = bigW - context.dp(16f + 40f + 12f + 20f).toFloat()
+        noticeExtra = if (wrap(noticeBody(n).replace('\n', ' '), bodyPaint, textW, 2).size > 1) context.dp(16f).toFloat() else 0f
+    }
+
+    private var aiResult: Ai.Result? = null
+    private var aiPending: String? = null
 
     fun removeNotice(key: String) {
         val t = transient
@@ -775,7 +823,12 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
                 // Idle ambient motion (visualizer, playhead) doesn't need 120 fps.
                 // Ambient motion (equaliser, playhead): full frame rate when the player is open, 30 fps
                 // in the small pill to save battery.
-                val delay = if (shownMode == Mode.MEDIA_EXPANDED) 16L else 33L
+                // The pet only needs ~10 fps, and that's the frame rate the idle pill costs.
+                val delay = when (shownMode) {
+                    Mode.MEDIA_EXPANDED -> 16L
+                    Mode.IDLE -> 100L
+                    else -> 33L
+                }
                 handler.postDelayed({ frameScheduled = false; lastFrame = 0L; invalidate(); kick() }, delay)
             }
         }
@@ -804,6 +857,7 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
 
     private fun needsTicker() = screenOn && springAlpha.value > 0f && (
         ((shownMode == Mode.MEDIA || shownMode == Mode.MEDIA_EXPANDED) && media?.playing == true) ||
+            (shownMode == Mode.IDLE && prefs.dotPet) ||
             shownMode == Mode.CALL || shownMode == Mode.CALL_CARD || shownMode == Mode.UNLOCK || shownMode == Mode.CHARGING || shownMode == Mode.PEEK ||
             (shownMode == Mode.LIVE && currentLive()?.let {
                 it.kind == LiveInfo.Kind.TIMER || it.kind == LiveInfo.Kind.DELIVERY || it.kind == LiveInfo.Kind.EVENT || it.indeterminate
@@ -893,7 +947,7 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
         canvas.save()
         canvas.clipRect(pillRect)
         when (shownMode) {
-            Mode.IDLE -> { drawPrivacyDot(canvas, alpha); drawNoteDot(canvas, alpha) }
+            Mode.IDLE -> { drawPrivacyDot(canvas, alpha); drawNoteDot(canvas, alpha); if (prefs.dotPet) drawPet(canvas, alpha) }
             Mode.MEDIA -> drawMediaCompact(canvas, alpha)
             Mode.CALL -> drawCall(canvas, alpha)
             Mode.CALL_CARD -> drawCallCard(canvas, alpha)
@@ -1250,7 +1304,14 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
      * app's icon tucked into its corner, and up to two lines of the message.
      */
     private fun drawNotice(canvas: Canvas, n: Notice, alpha: Int) {
-        drawHeader(canvas, n.appName, ago(n.postedAt), alpha, dotColor = appColor(n))
+        val ai = aiFor(n)
+        val tag = when {
+            ai != null && ai.translation.isNotEmpty() -> "TRANSLATED"
+            ai != null && ai.summary.isNotEmpty() -> "SUMMARY"
+            aiPending == n.key -> "✦ ···"
+            else -> ago(n.postedAt)
+        }
+        drawHeader(canvas, n.appName, tag, alpha, dotColor = appColor(n))
         val cy = pillRect.top + topZone + context.dp(26f)
         val s = context.dp(40f)
         box.set(pillRect.left + context.dp(16f), cy - s / 2f, pillRect.left + context.dp(16f) + s, cy + s / 2f)
@@ -1260,7 +1321,7 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
         titlePaint.alpha = alpha
         bodyPaint.alpha = alpha
         val title = n.title.ifEmpty { n.appName }
-        val lines = wrap(n.text.replace('\n', ' '), bodyPaint, avail, 2)
+        val lines = wrap(noticeBody(n).replace('\n', ' '), bodyPaint, avail, 2)
         when (lines.size) {
             0 -> drawText(canvas, title, tx, cy, avail, titlePaint, centerY = true)
             1 -> {
@@ -1711,7 +1772,98 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
         if (prefs.pinnedNote.isBlank()) return
         dotPaint.color = Look.WHITE
         dotPaint.alpha = alpha
-        canvas.drawCircle(pillRect.left + pillRect.height() / 2f, pillRect.top + topZone / 2f, context.dp(2.2f), dotPaint)
+        // With the pet on the left, the note's dot moves right (beside any mic / camera dot).
+        val x = if (prefs.dotPet) pillRect.right - pillRect.height() / 2f - (if (micOn || camOn) context.dp(9f) else 0f)
+        else pillRect.left + pillRect.height() / 2f
+        canvas.drawCircle(x, pillRect.top + topZone / 2f, context.dp(2.2f), dotPaint)
+    }
+
+    // ---- Dot pet -------------------------------------------------------------------------------------------
+
+    /** When something last excited the pet (a notification, an unlock, a poke). */
+    private var petExcitedAt = 0L
+
+    /** A tiny creature in the idle pill: it bobs and blinks, sleeps at night, droops when the battery runs low,
+     *  smiles while charging, and jumps when a notification comes in. */
+    private fun drawPet(canvas: Canvas, alpha: Int) {
+        val now = SystemClock.uptimeMillis()
+        val t = now / 1000f
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val battery = host.batteryLevel()
+        val charging = host.isCharging()
+        val excited = petExcitedAt != 0L && now - petExcitedAt < PET_EXCITED_MS
+        val mood = when {
+            excited -> PetMood.EXCITED
+            charging -> PetMood.HAPPY
+            battery in 0..20 -> PetMood.HUNGRY
+            hour >= 23 || hour < 7 -> PetMood.SLEEPING
+            else -> PetMood.IDLE
+        }
+        val size = compactSize(13f)
+        val pitch = size / PET_ROWS
+        val r = pitch * 0.42f
+        val x0 = leftSlotStart() + pitch * 0.3f
+        val cy = pillRect.top + topZone / 2f
+        val bob = when (mood) {
+            PetMood.EXCITED -> -abs(sin(t * 9f)) * pitch * 1.6f
+            PetMood.SLEEPING -> sin(t * 1.2f) * pitch * 0.25f
+            PetMood.HUNGRY -> pitch * 0.6f + sin(t * 1.5f) * pitch * 0.15f
+            else -> sin(t * 2.4f) * pitch * 0.35f
+        }
+        val top = cy - size / 2f + bob
+        val blink = mood == PetMood.SLEEPING || (now % 3700) < 140
+        val rows = petFrame(mood, blink)
+        dotPaint.color = when (mood) {
+            PetMood.EXCITED -> Look.accent
+            PetMood.HUNGRY -> Look.GREY
+            else -> Look.WHITE
+        }
+        // Like a Glyph matrix: the body is unlit dots, the face is lit ones.
+        for ((ri, row) in rows.withIndex()) for ((ci, ch) in row.withIndex()) {
+            if (ch == '.') continue
+            dotPaint.alpha = if (ch == 'o') alpha else (alpha * PET_BODY_ALPHA).roundToInt()
+            canvas.drawCircle(x0 + pitch * (ci + 0.5f), top + pitch * (ri + 0.5f), r, dotPaint)
+        }
+        val right = x0 + pitch * PET_COLS
+        when (mood) {
+            // Little z's drifting up and fading.
+            PetMood.SLEEPING -> for (k in 0 until 2) {
+                val phase = ((t * 0.5f + k * 0.5f) % 1f)
+                dotPaint.color = Look.GREY
+                dotPaint.alpha = (alpha * (1f - phase)).roundToInt()
+                val zx = right + pitch * (0.6f + phase * 1.2f + k * 0.4f)
+                val zy = top - phase * pitch * 3f
+                for ((dx, dy) in Z_DOTS) canvas.drawCircle(zx + dx * r * 1.3f, zy + dy * r * 1.3f, r * 0.55f, dotPaint)
+            }
+            // A heart floating up while it charges.
+            PetMood.HAPPY -> {
+                val phase = (t * 0.6f) % 1f
+                dotPaint.color = Look.accent
+                dotPaint.alpha = (alpha * (1f - phase)).roundToInt()
+                val hx = right + pitch * 1.2f
+                val hy = top - phase * pitch * 3f
+                for ((dx, dy) in HEART_DOTS) canvas.drawCircle(hx + dx * r * 1.2f, hy + dy * r * 1.2f, r * 0.55f, dotPaint)
+            }
+            else -> Unit
+        }
+    }
+
+    private enum class PetMood { IDLE, SLEEPING, HUNGRY, HAPPY, EXCITED }
+
+    /** The sprite for a mood: 7 by 6 dots. '#' is the dim body, 'o' a lit dot (eyes, mouth). */
+    private fun petFrame(mood: PetMood, blink: Boolean): List<String> {
+        val eyes = when {
+            mood == PetMood.SLEEPING -> "#oo#oo#"
+            blink -> "#######"
+            else -> "##o#o##"
+        }
+        val (m1, m2) = when (mood) {
+            PetMood.HAPPY -> "#o###o#" to "##ooo##"
+            PetMood.EXCITED -> "##ooo##" to "##ooo##"
+            PetMood.HUNGRY -> "##ooo##" to "#o###o#"
+            else -> "#######" to "###o###"
+        }
+        return listOf(".#####.", eyes, "#######", m1, m2, "#.#.#.#")
     }
 
     // ---- Timers --------------------------------------------------------------------------------------------
@@ -1853,6 +2005,8 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
                 }
                 Quick.VOLUME -> Triple(Glyph.SPEAKER, "VOLUME", false)
                 Quick.RECENT -> Triple(Glyph.LIST, "RECENT", false)
+                Quick.TALK -> Triple(Glyph.MIC, "TALK", false)
+                Quick.SONG -> Triple(Glyph.MUSIC, "SONG", false)
                 Quick.ROTATE -> Triple(Glyph.ROTATE, if (q.autoRotate) "ROTATE" else "LOCKED", q.autoRotate)
                 Quick.BRIGHTNESS -> Triple(Glyph.SUN, "BRIGHT", false)
                 Quick.TIMER -> Triple(Glyph.TIMER, "TIMER", q.focusOn || q.stopwatchOn)
@@ -2035,6 +2189,15 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
                     skip(next = vx < 0)
                     return true
                 }
+                // The empty pill as a mini navigation bar: left for Back, right for the last app.
+                if (shownMode == Mode.IDLE && prefs.pillGestures) {
+                    buzz()
+                    host.navigate(back = vx < 0)
+                    springScale.target = 0.94f
+                    kick()
+                    handler.postDelayed({ springScale.target = 1f; kick() }, 90)
+                    return true
+                }
                 return false
             }
             if (vy < 0) swipeUp() else swipeDown()
@@ -2043,6 +2206,42 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
     })
 
     @SuppressLint("ClickableViewAccessibility")
+    /** Recent taps on the empty pill, for the triple-tap torch. */
+    private val tapTimes = ArrayDeque<Long>()
+    private var tapDownX = 0f
+    private var tapDownY = 0f
+
+    /**
+     * Three quick taps on the empty pill: the torch. (The second tap opens the peek for a moment; the third
+     * closes it.) Returns true when it fired.
+     */
+    private fun tripleTap(e: MotionEvent): Boolean {
+        if (!prefs.pillGestures) return false
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { tapDownX = e.x; tapDownY = e.y }
+            MotionEvent.ACTION_UP -> {
+                if (shownMode != Mode.IDLE && shownMode != Mode.PEEK) { tapTimes.clear(); return false }
+                if (abs(e.x - tapDownX) > touchSlop || abs(e.y - tapDownY) > touchSlop) return false
+                val now = SystemClock.uptimeMillis()
+                tapTimes.addLast(now)
+                while (tapTimes.isNotEmpty() && now - tapTimes.first() > TRIPLE_TAP_MS) tapTimes.removeFirst()
+                if (tapTimes.size < 3) return false
+                tapTimes.clear()
+                // The detector saw this press begin; cancel it so it doesn't become a tap or long-press.
+                val cancel = MotionEvent.obtain(e).apply { action = MotionEvent.ACTION_CANCEL }
+                gestures.onTouchEvent(cancel)
+                cancel.recycle()
+                setPressed(false)
+                val wasOn = host.quickState().torch
+                host.quickAction(Quick.TORCH)
+                buzz()
+                showTransient(Transient.StatusT(Glyph.TORCH, if (wasOn) "OFF" else "ON", !wasOn), 1400)
+                return true
+            }
+        }
+        return false
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
             if (mediaExpanded) { mediaExpanded = false; resolve() }
@@ -2059,6 +2258,7 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
         ) return false
         if (scrubTouch(event)) return true
         if (volumeTouch(event)) return true
+        if (tripleTap(event)) return true
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> setPressed(true)
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> setPressed(false)
@@ -2149,6 +2349,11 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
         if (action == Quick.TIMER) {
             closeToggles()
             openTimers()
+            return
+        }
+        if (action == Quick.TALK || action == Quick.SONG) {
+            closeToggles()
+            host.quickAction(action)
             return
         }
         if (action == Quick.VOLUME || action == Quick.BRIGHTNESS) {
@@ -2418,7 +2623,9 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
         if (reply != null) {
             // Your own words first, then the one-tap replies.
             out += Chip("✎ Reply", reply, null, typed = true)
-            QUICK_REPLIES.take(2).forEach { out += Chip(it, reply, it) }
+            // Gemini's replies when it has them, otherwise the canned two. Those that don't fit are dropped.
+            val smart = aiFor(n)?.replies.orEmpty()
+            (smart.ifEmpty { QUICK_REPLIES.take(2) }).forEach { out += Chip(it, reply, it) }
         }
         for (a in n.actions) {
             if (out.size >= 3) break
@@ -2724,6 +2931,13 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
         /** The lowest island opacity the slider allows. */
         const val MIN_OPACITY = 20
         private const val CALL_CARD_MS = 6_000L
+        private const val PET_ROWS = 6
+        private const val PET_COLS = 7
+        private const val PET_EXCITED_MS = 6_000L
+        private const val PET_BODY_ALPHA = 0.32f
+        private const val TRIPLE_TAP_MS = 650L
+        private val Z_DOTS = listOf(-1f to -1f, 0f to -1f, 1f to -1f, 0f to 0f, -1f to 1f, 0f to 1f, 1f to 1f)
+        private val HEART_DOTS = listOf(-1f to -0.6f, 1f to -0.6f, -1.4f to 0.1f, 0f to 0.1f, 1.4f to 0.1f, -0.6f to 0.8f, 0.6f to 0.8f, 0f to 1.4f)
 
         /** The volume bar's "stream" when it drives a Cast / Connect device instead of the phone. */
         const val REMOTE_STREAM = -100

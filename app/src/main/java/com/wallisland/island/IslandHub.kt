@@ -22,6 +22,8 @@ data class Notice(
     /** The app's notification colour, for the edge light; 0 when it has none. */
     val color: Int = 0,
     val postedAt: Long = System.currentTimeMillis(),
+    /** For chats: the last few messages, oldest first ("Maya: are we still on?"), for AI summaries. */
+    val conversation: List<String> = emptyList(),
 )
 
 /** A notification button. [reply] is set when it takes typed input (quick replies use it). */

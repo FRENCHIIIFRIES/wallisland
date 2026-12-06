@@ -21,6 +21,10 @@ design language: black, white, one red, and dots everywhere.
 
 ![Recent notifications](docs/screens/history.png)
 
+![A Spanish message, translated by Gemini, with replies in Spanish](docs/screens/ai-translate.png)
+
+<img src="docs/screens/pet.png" width="320" alt="The dot pet, charging">
+
 ![Notification with quick replies and edge light](docs/screens/notification-actions.png)
 
 | ![Now playing, dot art](docs/screens/media-expanded.png) | ![Now playing, cover art](docs/screens/media-expanded-cover.png) |
@@ -128,8 +132,40 @@ design language: black, white, one red, and dots everywhere.
 - **Ring / vibrate / silent.** A short confirmation whenever the ringer mode changes.
 - **Gestures.** Tap to expand or open, swipe up to dismiss, swipe down to expand, swipe music left or
   right to skip, long-press for quick toggles. Tapping outside an expanded island collapses it.
+- **Pill gestures.** On the empty pill: swipe left for Back, swipe right to jump to the last app, and
+  triple-tap to toggle the torch (needs *Show above status bar*). Off in Settings → *Pill gestures*.
+- **Dot pet.** A 7×6 dot creature lives in the empty pill, drawn like a Glyph matrix (dim body, lit
+  face). It bobs and blinks, sleeps from 11pm to 7am with drifting z's, goes grey and sad below 20%,
+  smiles with a floating heart while charging, and jumps in red when a notification arrives or you
+  unlock. Off in Settings → *Dot pet*.
 - **Motion.** Spring-driven morphing between shapes, a press-to-squish response, and cross-faded
   content.
+
+## AI and voice (optional)
+
+These use **Google Gemini with your own free key**. Get one at
+[aistudio.google.com/api-keys](https://aistudio.google.com/api-keys), then Settings → *AI · Google
+Gemini* → *Google AI key* → **Paste key**. The key stays on the phone; requests go straight from the
+phone to Google. Wallisland asks Google which models the key can use and picks the newest Flash model
+(rechecked daily). When these features are on, the text of a message (and any audio clip you ask
+about) is sent to Google to answer.
+
+- **Smart replies and summaries.** For messages you can reply to, Gemini writes three short replies in
+  the language the other person wrote in; they replace the stock quick replies after ✎ REPLY. Long
+  messages and busy group chats get a one-line ✦ summary. The notification appears at once and the
+  extras fill in a second later ("✦ ···" while waiting).
+- **Translate messages.** A message in another language than the phone's shows translated, tagged
+  TRANSLATED.
+- **Talk to the island.** TALK in the long-press panel (or the Essential Key set to *Talk to the
+  island*) opens a small listening card. Timers, the stopwatch, torch, volume, brightness, ringer
+  mode, music controls, notes ("remind me to buy milk"), opening apps, calling contacts, weather and
+  web searches are understood on the phone itself, no key needed. Anything else goes to Gemini, which
+  either maps it to one of those actions or answers in a sentence or two. Needs the microphone (and
+  contacts for "call …"), and speech recognition from the Google app.
+- **What song is this?** SONG in the long-press panel (or the Essential Key) listens for 8 seconds and
+  names the song, with Spotify and YouTube buttons, and keeps it in Recent notifications. It asks
+  [AudD](https://audd.io) first (an optional AudD token in Settings gives more lookups), then Gemini
+  if you have a key.
 
 ## Built to stay on
 

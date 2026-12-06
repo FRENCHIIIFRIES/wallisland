@@ -54,6 +54,30 @@ class Prefs(context: Context) {
     /** Steps in the double-tap peek: the goal, and the counter reading today started from. */
     var showSteps by bool("show_steps", true)
 
+    /** Google AI (Gemini) key from aistudio.google.com, and the model picked for it. */
+    var geminiKey: String
+        get() = sp.getString("gemini_key", "") ?: ""
+        set(v) = sp.edit().putString("gemini_key", v.trim()).apply()
+    var geminiModel: String
+        get() = sp.getString("gemini_model", "") ?: ""
+        set(v) = sp.edit().putString("gemini_model", v).apply()
+    var geminiModelAt by long("gemini_model_at", 0L)
+
+    /** AI reply suggestions and summaries, and translation, for notifications (need the Gemini key). */
+    var aiReplies by bool("ai_replies", true)
+    var aiTranslate by bool("ai_translate", true)
+
+    /** Optional AudD token for song recognition (a few tries a day work without one). */
+    var auddToken: String
+        get() = sp.getString("audd_token", "") ?: ""
+        set(v) = sp.edit().putString("audd_token", v.trim()).apply()
+
+    /** A dot-matrix creature living in the idle pill. */
+    var dotPet by bool("dot_pet", true)
+
+    /** Swipe the idle pill left for Back, right for the last app; triple-tap for the torch. */
+    var pillGestures by bool("pill_gestures", true)
+
     /** Car mode when connected to the car's Bluetooth or Android Auto. */
     var carMode by bool("car_mode", true)
 

@@ -11,6 +11,8 @@ enum class KeyAction(val label: String) {
     ASSISTANT("Assistant"),
     RINGER("Ring / vibrate / silent"),
     FOCUS("Focus timer"),
+    VOICE("Talk to the island"),
+    SONG("What song is this?"),
     APP("Open an app…"),
     ;
 

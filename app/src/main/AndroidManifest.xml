@@ -31,6 +31,10 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- Steps in the double-tap peek. -->
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+    <!-- Talking to the island and "What song is this?", only while their card is on screen. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- "Call Mum": finds the number, then opens the dialler. Asked for the first time you use it. -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
     <!-- Granted by the user with adb only: lets the island switch the system pop-up banners off. -->
     <uses-permission
         android:name="android.permission.WRITE_SECURE_SETTINGS"
@@ -45,6 +49,10 @@
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.HOME" />
+        </intent>
+        <!-- Speech recognition (the Google app's) for talking to the island. -->
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
         </intent>
     </queries>
 
@@ -74,6 +82,14 @@
             android:launchMode="singleInstance"
             android:theme="@style/Theme.Wallisland.Reply"
             android:windowSoftInputMode="stateAlwaysVisible|adjustResize" />
+
+        <activity
+            android:name=".VoiceActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:launchMode="singleInstance"
+            android:theme="@style/Theme.Wallisland.Reply" />
 
         <activity
             android:name=".AppsActivity"
