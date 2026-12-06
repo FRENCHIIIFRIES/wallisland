@@ -24,6 +24,9 @@ import android.widget.TextView
 import kotlin.math.roundToInt
 
 /** Settings, built in code so every pixel follows the dot-matrix look. */
+/** Asking for the mic when the wake word is switched on. */
+private const val REQ_WAKE_MIC = 41
+
 class MainActivity : Activity() {
 
     private lateinit var prefs: Prefs
@@ -959,9 +962,72 @@ class MainActivity : Activity() {
         }
         card.addView(providerRow)
         card.addView(divider())
-        card.addView(toggleRow("Smart replies & summaries", "Three replies that fit the message, and one line for long chats", prefs.aiReplies) { prefs.aiReplies = it })
+        card.addView(toggleRow(
+            "Smarter model",
+            "Off: the cheapest good model (GPT-OSS 20B, Gemini Flash-Lite). On: the bigger one, which costs about twice as much",
+            prefs.aiSmart,
+        ) {
+            prefs.aiSmart = it
+            // Pick again on the next request.
+            prefs.groqModel = ""
+            prefs.geminiModel = ""
+            refreshAiRow()
+        })
+        card.addView(divider())
+        card.addView(toggleRow("Smart replies", "Three replies that fit the message, for messages you can reply to", prefs.aiReplies) { prefs.aiReplies = it })
+        card.addView(divider())
+        card.addView(toggleRow("Summaries", "One line for long messages and busy chats. Uses the most requests", prefs.aiSummaries) { prefs.aiSummaries = it })
         card.addView(divider())
         card.addView(toggleRow("Translate messages", "Messages in another language are translated on the island", prefs.aiTranslate) { prefs.aiTranslate = it })
+        card.addView(divider())
+        card.addView(toggleRow(
+            "Speak answers",
+            "The assistant says its answers, what it did and the songs it finds out loud",
+            prefs.speakAnswers,
+        ) { prefs.speakAnswers = it })
+        card.addView(divider())
+        card.addView(toggleRow(
+            "Natural voice",
+            "With a Groq key: a lifelike voice (Groq Orpheus, English; about a quarter of a cent per answer). Off: the phone's own voice",
+            prefs.naturalVoice,
+        ) { prefs.naturalVoice = it })
+        card.addView(divider())
+        lateinit var voiceRow: View
+        fun voiceText() = prefs.naturalVoiceName.replaceFirstChar { it.uppercase() } +
+            " · tap for the next voice\n" + Speaker.log
+        voiceRow = linkRow("Voice", voiceText()) {
+            val all = Groq.VOICES
+            prefs.naturalVoiceName = all[(all.indexOf(prefs.naturalVoiceName) + 1) % all.size]
+            ((voiceRow as? LinearLayout)?.getChildAt(0) as? LinearLayout)?.let { (it.getChildAt(1) as? TextView)?.text = voiceText() }
+            Speaker.speak(this, "Hi, I'm ${prefs.wakeName}. This is how I sound.") {
+                ((voiceRow as? LinearLayout)?.getChildAt(0) as? LinearLayout)?.let { (it.getChildAt(1) as? TextView)?.text = voiceText() }
+            }
+        }
+        card.addView(voiceRow)
+        card.addView(divider())
+        card.addView(linkRow("Phone voice", "Without Groq: pick the voice and speed in Android's text-to-speech settings") {
+            startSafely(Intent("com.android.settings.TTS_SETTINGS")) ||
+                startSafely(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        })
+        card.addView(divider())
+        card.addView(toggleRow(
+            "Wake word",
+            "Say “${prefs.wakeName}” to wake the island while the screen is on (“${prefs.wakeName}, set a timer for 5 minutes”). " +
+                "Uses some battery, and Android shows its mic dot while it listens",
+            prefs.wakeWord,
+        ) {
+            prefs.wakeWord = it
+            if (it && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_WAKE_MIC)
+            }
+        })
+        card.addView(divider())
+        card.addView(linkRow("Assistant's name", prefs.wakeName + " · what you say to wake it\n" + (IslandService.current?.wake?.log ?: "")) {
+            editText("Assistant's name", "Emma", prefs.wakeName) {
+                if (it.isNotBlank()) prefs.wakeName = it
+                recreate()
+            }
+        })
         card.addView(divider())
         card.addView(toggleRow(
             "Assistant in the island",

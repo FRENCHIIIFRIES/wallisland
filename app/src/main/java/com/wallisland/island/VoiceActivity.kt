@@ -259,14 +259,17 @@ class VoiceActivity : Activity() {
                 status.text = o.say
                 status.setTextColor(Look.WHITE)
                 Haptics.tick(this)
-                main.postDelayed(closeLater, 1400)
+                // Close once it has said it (the voice carries on for the last word or two).
+                if (Speaker.enabled(this)) Speaker.speak(this, o.say) { main.postDelayed(closeLater, 400) }
+                main.postDelayed(closeLater, if (Speaker.enabled(this)) 8_000 else 1_400)
             }
             is Commands.Outcome.Answer -> {
                 header.text = Llm.name(this).uppercase()
                 status.text = o.text
                 status.setTextColor(Look.WHITE)
                 status.textSize = 15f
-                main.postDelayed(closeLater, 15_000)
+                Speaker.speak(this, o.text)
+                main.postDelayed(closeLater, 20_000)
             }
             Commands.Outcome.Song -> {
                 songMode = true
@@ -280,6 +283,7 @@ class VoiceActivity : Activity() {
             Commands.Outcome.Unknown -> {
                 header.text = "NOT SURE"
                 status.text = "I didn't know what to do with that"
+                Speaker.speak(this, "Sorry, I'm not sure how to do that.")
                 val said = heard.text.toString()
                 button("Search it", filled = true) {
                     Commands.run(this, Commands.Action(Commands.Action.Kind.SEARCH, text = said))
@@ -372,10 +376,22 @@ class VoiceActivity : Activity() {
         status.text = song.artist
         status.setTextColor(Look.WHITE)
         Haptics.notice(this)
+        Speaker.speak(this, if (song.artist.isNotBlank()) "That's ${song.title}, by ${song.artist}." else "That's ${song.title}.")
         button("Spotify", filled = true) { SongId.open(this, song, spotify = true); finish() }
         button("YouTube") { SongId.open(this, song, spotify = false); finish() }
         SongId.remember(this, song)
         main.postDelayed(closeLater, 20_000)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        showing = true
+    }
+
+    override fun onStop() {
+        showing = false
+        super.onStop()
+        IslandService.current?.wakeSoon()
     }
 
     override fun onDestroy() {
@@ -433,6 +449,10 @@ class VoiceActivity : Activity() {
     }
 
     companion object {
+        /** On screen now (so the wake word leaves the mic alone). */
+        @Volatile var showing = false
+            private set
+
         private const val EXTRA_SONG = "song"
         private const val REQ_MIC = 1
         private const val REQ_CONTACTS = 2

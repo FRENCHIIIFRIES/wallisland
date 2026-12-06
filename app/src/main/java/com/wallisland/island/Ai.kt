@@ -32,7 +32,7 @@ object Ai {
 
     fun enabled(ctx: Context): Boolean {
         val p = Prefs(ctx)
-        return Llm.hasKey(ctx) && (p.aiReplies || p.aiTranslate)
+        return Llm.hasKey(ctx) && (p.aiReplies || p.aiSummaries || p.aiTranslate)
     }
 
     /** Already worked out for this notification and text, if so. */
@@ -47,7 +47,7 @@ object Ai {
         val p = Prefs(ctx)
         val canReply = n.actions.any { it.reply != null }
         val long = n.text.length > 140 || n.conversation.size > 2
-        return (p.aiReplies && (canReply || long)) || (p.aiTranslate && maybeForeign(n.title + " " + n.text))
+        return (p.aiReplies && canReply) || (p.aiSummaries && long) || (p.aiTranslate && maybeForeign(n.title + " " + n.text))
     }
 
     /** Ask in the background; [done] runs on the main thread with the result (not called on failure). */
@@ -81,26 +81,26 @@ object Ai {
             } else {
                 append("- translation: always an empty string.\n")
             }
-            if (p.aiReplies) {
+            if (p.aiSummaries) {
                 append("- summary: if the message or conversation is long (more than two sentences, or several ")
                 append("messages), one line in $myLang under 80 characters saying what it's about and what, if ")
                 append("anything, they want; otherwise an empty string.\n")
-                if (canReply) {
-                    append("- replies: exactly three short replies the person might send back, in the language the ")
-                    append("other person wrote in, each under 6 words, casual and natural like a text message, ")
-                    append("different from each other (e.g. yes / not now / a question). Emoji only if it fits.\n")
-                } else {
-                    append("- replies: an empty array.\n")
-                }
             } else {
-                append("- summary: always an empty string.\n- replies: an empty array.\n")
+                append("- summary: always an empty string.\n")
+            }
+            if (p.aiReplies && canReply) {
+                append("- replies: exactly three short replies the person might send back, in the language the ")
+                append("other person wrote in, each under 6 words, casual and natural like a text message, ")
+                append("different from each other (e.g. yes / not now / a question). Emoji only if it fits.\n")
+            } else {
+                append("- replies: an empty array.\n")
             }
             append("Never invent facts that aren't in the message.")
         }
         val user = buildString {
             append("App: ").append(n.appName).append('\n')
             append("From / title: ").append(n.title).append('\n')
-            if (n.conversation.size > 1) {
+            if (p.aiSummaries && n.conversation.size > 1) {
                 append("Recent messages, oldest first:\n")
                 n.conversation.takeLast(8).forEach { append("  ").append(it).append('\n') }
             } else {
@@ -128,7 +128,7 @@ object Ai {
         val translation = out.optString("translation").trim()
             .takeIf { it.isNotEmpty() && lang.isNotEmpty() && lang != mine && !it.equals(n.text.trim(), ignoreCase = true) }
             .orEmpty()
-        val summary = out.optString("summary").trim().takeIf { it.length in 3..120 }.orEmpty()
+        val summary = out.optString("summary").trim().takeIf { p.aiSummaries && it.length in 3..120 }.orEmpty()
         return Result(n.key, if (canReply) replies else emptyList(), summary, translation, lang)
     }
 

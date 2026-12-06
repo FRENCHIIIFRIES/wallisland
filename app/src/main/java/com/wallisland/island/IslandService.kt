@@ -118,6 +118,7 @@ class IslandService : Service(), IslandHub.Listener, IslandView.Host,
 
     override fun onDestroy() {
         assistant.close()
+        wake.stop()
         applyPopups(islandShowsNotices = false)
         Steps.stop(this)
         running = false
@@ -174,6 +175,8 @@ class IslandService : Service(), IslandHub.Listener, IslandView.Host,
         } else {
             startForeground(NOTIF_ID, n)
         }
+        // Once the island is up, start listening for its name if that's switched on.
+        main.postDelayed({ wake.update() }, 4_000)
     }
 
     private fun foregroundNotification(): Notification {
@@ -216,14 +219,60 @@ class IslandService : Service(), IslandHub.Listener, IslandView.Host,
 
     /** Talk to the island (or [song]: what song is this?), in the island when it can, else in the card. */
     fun talk(song: Boolean) {
-        val view = island
-        if (!prefs.voiceInIsland || view == null || !view.canShowVoice()) {
-            assistant.close()
-            VoiceActivity.open(this, song)
+        // The wake word's recogniser has to let go of the mic first.
+        val wasListening = wake.listening
+        wake.stop()
+        val go = Runnable {
+            val view = island
+            if (!prefs.voiceInIsland || view == null || !view.canShowVoice()) {
+                assistant.close()
+                VoiceActivity.open(this, song)
+            } else if (song) {
+                assistant.song()
+            } else {
+                assistant.talk()
+            }
+        }
+        if (wasListening) main.postDelayed(go, 250) else go.run()
+    }
+
+    // ---- Wake word -----------------------------------------------------------------------------------------
+
+    val wake by lazy { WakeWord(this) }
+
+    /** Why the wake word shouldn't listen right now, or null when it can. */
+    fun wakeBlocked(): String? {
+        val pm = getSystemService(android.os.PowerManager::class.java)
+        return when {
+            pm?.isInteractive == false -> "the screen is off"
+            island?.canShowVoice() != true -> "the island is hidden"
+            assistant.active -> "the assistant is busy"
+            Speaker.speaking -> "it's speaking"
+            VoiceActivity.showing -> "the voice card is open"
+            inCall() -> "a call is going on"
+            capturing -> "the camera or a recorder is in use"
+            pm?.isPowerSaveMode == true -> "Battery Saver is on"
+            else -> null
+        }
+    }
+
+    /** Look again shortly (after the assistant closes, say). */
+    fun wakeSoon() {
+        main.postDelayed({ wake.update() }, 700)
+    }
+
+    fun wakeHeard() {
+        if (!prefs.voiceInIsland || island?.canShowVoice() != true) {
+            wake.stop()
+            VoiceActivity.open(this)
             return
         }
-        if (song) assistant.song() else assistant.talk()
+        assistant.wakeStart()
     }
+
+    fun wakePartial(text: String) = assistant.wakePartial(text)
+
+    fun wakeCommand(text: String) = assistant.wakeCommand(text)
 
     fun showVoice(v: VoiceUi?) {
         island?.showVoice(v)
@@ -1414,7 +1463,10 @@ class IslandService : Service(), IslandHub.Listener, IslandView.Host,
         val now = cams.isNotEmpty() || recorder
         // Privacy dot: any recording at all counts for the mic; the app is whichever is on screen.
         val app = IslandAccessibilityService.foreground?.let { IslandNotificationListener.appLabel(this, it) }
-        island?.setPrivacy(mic = recordingsInUse.isNotEmpty(), cam = cams.isNotEmpty(), app = app)
+        // Its own listening (the wake word, the assistant) isn't worth a dot of its own.
+        val own = wake.listening || assistant.active
+        val mic = recordingsInUse.any { !(own && it.clientAudioSource == MediaRecorder.AudioSource.VOICE_RECOGNITION) }
+        island?.setPrivacy(mic = mic, cam = cams.isNotEmpty(), app = app)
         main.removeCallbacks(applyCapture)
         if (now) {
             if (!capturing) main.postDelayed(applyCapture, 800)
@@ -1448,9 +1500,11 @@ class IslandService : Service(), IslandHub.Listener, IslandView.Host,
                     // Have the weather ready before the double-tap asks for it.
                     Weather.refresh(this@IslandService)
                     startLockWatch()
+                    wake.update()
                 }
                 Intent.ACTION_SCREEN_OFF -> {
                     assistant.close()
+                    wake.stop()
                     island?.setScreenOn(false)
                     main.removeCallbacks(lockWatch)
                     wasLocked = true
@@ -1550,6 +1604,7 @@ class IslandService : Service(), IslandHub.Listener, IslandView.Host,
         position()
         updateHidden()
         island?.applyPrefs()
+        if (key == "wake_word" || key == "wake_name") wake.update()
     }
 
     // ---- Demos (from the settings screen) ----------------------------------------------------------------

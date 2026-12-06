@@ -59,29 +59,50 @@ class Prefs(context: Context) {
         get() = sp.getString("gemini_key", "") ?: ""
         set(v) = sp.edit().putString("gemini_key", v.trim()).apply()
     var geminiModel: String
-        get() = sp.getString("gemini_model", "") ?: ""
-        set(v) = sp.edit().putString("gemini_model", v).apply()
-    var geminiModelAt by long("gemini_model_at", 0L)
+        get() = sp.getString("gemini_model_v2", "") ?: ""
+        set(v) = sp.edit().putString("gemini_model_v2", v).apply()
+    var geminiModelAt by long("gemini_model_v2_at", 0L)
 
     /** Groq key from console.groq.com/keys, and the model picked for it. */
     var groqKey: String
         get() = sp.getString("groq_key", "") ?: ""
         set(v) = sp.edit().putString("groq_key", v.trim()).apply()
     var groqModel: String
-        get() = sp.getString("groq_model", "") ?: ""
-        set(v) = sp.edit().putString("groq_model", v).apply()
-    var groqModelAt by long("groq_model_at", 0L)
+        get() = sp.getString("groq_model_v2", "") ?: ""
+        set(v) = sp.edit().putString("groq_model_v2", v).apply()
+    var groqModelAt by long("groq_model_v2_at", 0L)
+
+    /** Use the bigger, pricier model (GPT-OSS 120B, Gemini Flash) instead of the cheapest good one. */
+    var aiSmart by bool("ai_smart", false)
 
     /** Which AI answers when both keys are saved: "groq" or "gemini". Empty: Groq if it has a key. */
     var aiProvider: String
         get() = sp.getString("ai_provider", "") ?: ""
         set(v) = sp.edit().putString("ai_provider", v).apply()
 
+    /** The assistant reads answers, confirmations and found songs aloud. */
+    var speakAnswers by bool("speak_answers", true)
+
+    /** With a Groq key: a natural voice (Groq's Orpheus) instead of the phone's text-to-speech. */
+    var naturalVoice by bool("natural_voice", true)
+    var naturalVoiceName: String
+        get() = sp.getString("natural_voice_name", "hannah") ?: "hannah"
+        set(v) = sp.edit().putString("natural_voice_name", v).apply()
+
+    /** Say the assistant's name to wake it (while the screen is on). */
+    var wakeWord by bool("wake_word", false)
+    var wakeName: String
+        get() = (sp.getString("wake_name", "Emma") ?: "Emma").ifBlank { "Emma" }
+        set(v) = sp.edit().putString("wake_name", v.trim()).apply()
+
     /** Talk to the island / song ID inside the island itself, rather than in a card on screen. */
     var voiceInIsland by bool("voice_in_island", true)
 
     /** AI reply suggestions and summaries, and translation, for notifications (need an AI key). */
     var aiReplies by bool("ai_replies", true)
+
+    /** One-line summaries of long messages and busy chats. Off by default: it's the most frequent request. */
+    var aiSummaries by bool("ai_summaries", false)
     var aiTranslate by bool("ai_translate", true)
 
     /** Optional AudD token for song recognition (a few tries a day work without one). */

@@ -138,7 +138,10 @@ design language: black, white, one red, and dots everywhere.
   triple-tap to toggle the torch (needs *Show above status bar*). Off in Settings → *Pill gestures*.
 - **Dot pet.** A 9×8 dot cat lives in the empty pill, drawn like a Glyph matrix: a dim body that
   breathes and a lit face whose dots fade like LEDs. It blinks, glances around, twitches an ear, and
-  looks the way you swipe. It sleeps from 11pm to 7am with drifting Z's, goes grey and glum below 20%,
+  looks the way you swipe. Every so often it gets up to something: wanders along the pill (behind the
+  camera and out the other side), chases a rolling ball and bats it away, hunts a firefly, yawns, or
+  sticks its tongue out with a wink. Tap it and it purrs (^ ^, a blush, hearts and a buzz you can feel);
+  plug in and it has a fish. It sleeps from 11pm to 7am with drifting Z's, goes grey and glum below 20%,
   blushes with ^ ^ eyes and a floating heart while charging, and hops, red, when a notification
   arrives, you unlock, or you triple-tap the torch. Off in Settings → *Dot pet*.
 - **Motion.** Spring-driven morphing between shapes, a press-to-squish response, and cross-faded
@@ -150,13 +153,16 @@ These use **your own free key from Groq or Google**. In the Wallisland app, open
 and tap **Groq key** (from [console.groq.com/keys](https://console.groq.com/keys)) or **Google AI key**
 (from [aistudio.google.com/api-keys](https://aistudio.google.com/api-keys)), then **Paste key**. With
 both saved, *Answers from* picks which one answers. Keys stay on the phone; requests go straight from the
-phone to Groq or Google. Wallisland asks which models the key can use and picks the best one (on Groq,
-GPT-OSS 120B; on Google, the newest Flash), rechecked daily. When these features are on, the text of a
-message, and what you ask the island, is sent to that service to answer.
+phone to Groq or Google. Wallisland asks which models the key can use and picks the cheapest good one
+(on Groq, GPT-OSS 20B; on Google, the newest Flash-Lite), rechecked daily; *Smarter model* switches to
+the bigger one (GPT-OSS 120B, Flash) at about twice the cost. Each feature below has its own switch and
+only sends a request when it applies. When they're on, the text of a message, and what you ask the
+island, is sent to that service to answer.
 
-- **Smart replies and summaries.** For messages you can reply to, Gemini writes three short replies in
-  the language the other person wrote in; they replace the stock quick replies after ✎ REPLY. Long
-  messages and busy group chats get a one-line ✦ summary. The notification appears at once and the
+- **Smart replies.** For messages you can reply to, the AI writes three short replies in the language
+  the other person wrote in; they replace the stock quick replies after ✎ REPLY.
+- **Summaries** (off by default, as they're the most frequent request). Long messages and busy group
+  chats get a one-line ✦ summary. The notification appears at once and the
   extras fill in a second later ("✦ ···" while waiting).
 - **Translate messages.** A message in another language than the phone's shows translated, tagged
   TRANSLATED.
@@ -164,7 +170,18 @@ message, and what you ask the island, is sent to that service to answer.
   island*) turns the island itself into the assistant: a dot wave that moves with your voice, your words
   as you say them, then the answer, with nothing covering the screen. Swipe it up to stop. (If a phone
   keeps the microphone from apps without a screen of their own, it falls back to a small card; turn off
-  *Assistant in the island* to always use the card.) Timers, the stopwatch, torch, volume, brightness, ringer
+  *Assistant in the island* to always use the card.) "Turn off the timer", "kill the stopwatch" and so
+  on stop the island's timers.
+- **It talks back.** Answers, what it did ("Timer, 10 minutes") and found songs are read aloud, with
+  music ducking under it. With a Groq key it uses Groq's natural Orpheus voices (Hannah, Diana, Autumn,
+  Austin, Daniel or Troy; English; about $22 per million characters, a fraction of a cent per answer),
+  else the phone's best installed text-to-speech voice. *Speak answers* turns it off.
+- **Wake word.** Turn on *Wake word* and say "Emma" (or whatever you rename it to): the island wakes
+  and listens. "Emma, set a timer for 5 minutes" works in one breath. Android only gives true always-on
+  hotwords to the phone's own assistant, so this listens with the phone's speech recognition (on the
+  phone itself where supported) while the screen is on and the island is showing; it pauses with the
+  screen off, during calls, in Battery Saver and while the camera or a recorder is in use. It costs some
+  battery, and Android shows its mic dot while it listens. Timers, the stopwatch, torch, volume, brightness, ringer
   mode, music controls, notes ("remind me to buy milk"), opening apps, calling contacts, weather and
   web searches are understood on the phone itself, no key needed. Anything else goes to Gemini, which
   either maps it to one of those actions or answers in a sentence or two. Needs the microphone (and

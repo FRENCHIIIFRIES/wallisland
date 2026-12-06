@@ -10,16 +10,19 @@ import java.net.URL
  * Groq's API (OpenAI-compatible), with the user's own key from console.groq.com/keys. Very fast, with a
  * free tier. Requests go straight from the phone to Groq.
  *
- * Like Gemini, the model isn't hard-coded: the key's model list is checked once a day and the best one
- * for short structured answers is kept (GPT-OSS 120B, then 20B, then whatever else can chat).
+ * Like Gemini, the model isn't hard-coded: the key's model list is checked once a day. By default the
+ * cheapest good one is used (GPT-OSS 20B); "Smarter model" picks GPT-OSS 120B.
  */
 object Groq {
     private const val BASE = "https://api.groq.com/openai/v1"
-    private const val FALLBACK_MODEL = "openai/gpt-oss-120b"
+    private const val FALLBACK_MODEL = "openai/gpt-oss-20b"
     private const val MODEL_TTL_MS = 24 * 60 * 60_000L
 
-    /** Best first. All of these support strict JSON schemas on Groq. */
-    private val PREFERRED = listOf("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b", "meta-models/muse-spark-open")
+    /** Cheapest good one first (about half the price of 120B, and faster). All support strict JSON schemas. */
+    private val CHEAP = listOf("openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b", "meta-models/muse-spark-open")
+
+    /** With "Smarter model" on. */
+    private val SMART = listOf("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b", "meta-models/muse-spark-open")
 
     @Volatile var log = "Not used yet"
         private set
@@ -87,6 +90,45 @@ object Groq {
         return JSONObject(content)
     }
 
+    /** Voices for [speech]: Groq's Orpheus English personas. */
+    val VOICES = listOf("hannah", "diana", "autumn", "austin", "daniel", "troy")
+
+    /**
+     * Speech for [text] (at most 200 characters) in one of [VOICES], as WAV bytes. Blocking. No vocal
+     * directions, which keeps it natural and conversational.
+     */
+    fun speech(ctx: Context, text: String, voice: String): ByteArray {
+        val key = Prefs(ctx).groqKey.trim()
+        if (key.isEmpty()) throw Gemini.GeminiException("No Groq key")
+        val body = JSONObject()
+            .put("model", "canopylabs/orpheus-v1-english")
+            .put("input", text.take(200))
+            .put("voice", voice)
+            .put("response_format", "wav")
+        val conn = URL("$BASE/audio/speech").openConnection() as HttpURLConnection
+        conn.connectTimeout = 8_000
+        conn.readTimeout = 15_000
+        conn.setRequestProperty("Authorization", "Bearer $key")
+        try {
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            conn.outputStream.use { it.write(body.toString().toByteArray()) }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                throw HttpError(code, err).friendly()
+            }
+            return conn.inputStream.use { it.readBytes() }
+        } catch (e: Gemini.GeminiException) {
+            throw e
+        } catch (_: java.io.IOException) {
+            throw Gemini.GeminiException("No connection to Groq")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     /** Checks a pasted key by listing its models. Blocking. Returns the model it picked. */
     fun test(ctx: Context): String {
         val key = Prefs(ctx).groqKey.trim()
@@ -100,7 +142,7 @@ object Groq {
         val now = System.currentTimeMillis()
         if (prefs.groqModel.isNotEmpty() && now - prefs.groqModelAt < MODEL_TTL_MS) return prefs.groqModel
         val picked = try {
-            pickModel(request("$BASE/models", key, null))
+            pickModel(request("$BASE/models", key, null), prefs.aiSmart)
         } catch (e: HttpError) {
             throw e.friendly()
         } catch (_: Exception) {
@@ -111,13 +153,13 @@ object Groq {
         return picked
     }
 
-    /** The best chat model in the key's list: a preferred one if present, else any that isn't speech or a guard. */
-    fun pickModel(list: JSONObject): String? {
+    /** The chat model to use from the key's list: a preferred one if present, else any that isn't speech or a guard. */
+    fun pickModel(list: JSONObject, smart: Boolean = false): String? {
         val data = list.optJSONArray("data") ?: return null
         val ids = (0 until data.length()).mapNotNull { i ->
             data.optJSONObject(i)?.takeIf { it.optBoolean("active", true) }?.optString("id")?.takeIf { it.isNotEmpty() }
         }
-        PREFERRED.firstOrNull { it in ids }?.let { return it }
+        (if (smart) SMART else CHEAP).firstOrNull { it in ids }?.let { return it }
         val skip = Regex("whisper|guard|tts|orpheus|playai|distil|compound|vision|embed", RegexOption.IGNORE_CASE)
         return ids.firstOrNull { !skip.containsMatchIn(it) }
     }

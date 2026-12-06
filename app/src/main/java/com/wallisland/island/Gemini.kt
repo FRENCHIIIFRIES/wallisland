@@ -111,7 +111,7 @@ object Gemini {
         val now = System.currentTimeMillis()
         if (prefs.geminiModel.isNotEmpty() && now - prefs.geminiModelAt < MODEL_TTL_MS) return prefs.geminiModel
         val picked = try {
-            pickModel(get("$BASE/models?pageSize=200", key))
+            pickModel(get("$BASE/models?pageSize=200", key), prefs.aiSmart)
         } catch (e: HttpError) {
             throw e.toGemini()
         } catch (_: Exception) {
@@ -124,13 +124,19 @@ object Gemini {
 
     /**
      * The newest general-purpose Flash model that can generate content: "gemini-3.8-flash" beats
-     * "gemini-3.6-flash"; lite, image, audio, live, TTS and embedding variants are skipped, and a stable
-     * name is preferred over a preview of the same version.
+     * "gemini-3.6-flash"; image, audio, live, TTS and embedding variants are skipped, and a stable name is
+     * preferred over a preview of the same version. By default the cheaper Flash-Lite is used when the key
+     * has one; [smart] picks full Flash.
      */
-    fun pickModel(list: JSONObject): String? {
+    fun pickModel(list: JSONObject, smart: Boolean = false): String? {
+        if (!smart) pick(list, lite = true)?.let { return it }
+        return pick(list, lite = false)
+    }
+
+    private fun pick(list: JSONObject, lite: Boolean): String? {
         val models = list.optJSONArray("models") ?: return null
         data class Candidate(val id: String, val version: List<Int>, val preview: Boolean)
-        val skip = Regex("lite|image|audio|live|tts|embed|vision|thinking|exp|learnlm|robotics|computer|native")
+        val skip = Regex("image|audio|live|tts|embed|vision|thinking|exp|learnlm|robotics|computer|native")
         val out = ArrayList<Candidate>()
         for (i in 0 until models.length()) {
             val m = models.optJSONObject(i) ?: continue
@@ -138,6 +144,7 @@ object Gemini {
             val methods = m.optJSONArray("supportedGenerationMethods")
             val canGenerate = methods == null || (0 until methods.length()).any { methods.optString(it) == "generateContent" }
             if (!canGenerate || !id.startsWith("gemini-") || !id.contains("flash") || skip.containsMatchIn(id)) continue
+            if (id.contains("lite") != lite) continue
             val v = Regex("""gemini-(\d+(?:\.\d+)*)""").find(id)?.groupValues?.get(1) ?: continue
             out += Candidate(id, v.split('.').map { it.toIntOrNull() ?: 0 }, id.contains("preview"))
         }

@@ -43,6 +43,10 @@
 
     <!-- So app names and icons of launcher apps can be shown next to their notifications. -->
     <queries>
+        <!-- The phone's text-to-speech engine, for the island's voice. -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

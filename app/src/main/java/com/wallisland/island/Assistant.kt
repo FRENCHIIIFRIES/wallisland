@@ -33,7 +33,7 @@ data class VoiceUi(
     /** Tapping the card (not a button): listen again, finish early, or close. Null closes. */
     val onTap: (() -> Unit)? = null,
 ) {
-    enum class Wave { LISTEN, THINK, OFF }
+    enum class Wave { LISTEN, THINK, SPEAK, OFF }
 
     class Button(val label: String, val primary: Boolean, val onTap: () -> Unit)
 }
@@ -73,10 +73,12 @@ class Assistant(private val svc: IslandService) {
     fun close() {
         session++
         main.removeCallbacksAndMessages(null)
+        Speaker.stop()
         releaseRecognizer()
         svc.micForeground(false)
         svc.voiceLevel(0f)
         if (ui != null) show(null)
+        svc.wakeSoon()
     }
 
     /** The mic is blocked from the island on this phone: do it in the card on screen instead. */
@@ -86,6 +88,28 @@ class Assistant(private val svc: IslandService) {
     }
 
     // ---- Talking -----------------------------------------------------------------------------------------
+
+    /** The wake word was heard: show the island listening while the rest of the sentence comes in. */
+    fun wakeStart() {
+        close()
+        session++
+        svc.micForeground(true)
+        Haptics.tick(svc)
+        show(VoiceUi("LISTENING", live = true, text = "Yes?", wave = VoiceUi.Wave.LISTEN, onTap = { close() }))
+    }
+
+    fun wakePartial(text: String) {
+        val v = ui ?: return
+        if (text.isNotBlank()) show(v.copy(heard = text.replaceFirstChar { it.uppercase() }, text = ""))
+    }
+
+    /** What followed the wake word: do it, or with nothing, listen for it. */
+    fun wakeCommand(text: String) {
+        svc.voiceLevel(0f)
+        if (text.isBlank()) talk() else understand(text, session)
+    }
+
+    private var busyRetries = 0
 
     fun talk() {
         // The permission prompt needs a screen, so the very first time goes through the card.
@@ -130,6 +154,7 @@ class Assistant(private val svc: IslandService) {
             }
             override fun onResults(results: Bundle?) {
                 if (id != session) return
+                busyRetries = 0
                 releaseRecognizer()
                 svc.micForeground(false)
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().ifBlank { heard }
@@ -139,6 +164,13 @@ class Assistant(private val svc: IslandService) {
                 if (id != session) return
                 releaseRecognizer()
                 svc.micForeground(false)
+                if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && busyRetries < 2) {
+                    // The wake word's recogniser hasn't quite let go yet.
+                    busyRetries++
+                    main.postDelayed({ talk() }, 400)
+                    return
+                }
+                busyRetries = 0
                 when (error) {
                     // The island isn't allowed the mic on this phone.
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS, SpeechRecognizer.ERROR_AUDIO -> useCard(song = false)
@@ -217,18 +249,38 @@ class Assistant(private val svc: IslandService) {
         }.start()
     }
 
+    /**
+     * Shows [ui] and reads [say] aloud (with a speaking wave while it does), then keeps the card up for
+     * [after] ms. Without speech, the card simply stays for [silentMs].
+     */
+    private fun showAndSay(ui: VoiceUi, say: String, after: Long, silentMs: Long) {
+        main.removeCallbacks(closer)
+        if (!Speaker.enabled(svc) || say.isBlank()) {
+            show(ui)
+            closeIn(silentMs)
+            return
+        }
+        val id = session
+        show(ui.copy(wave = VoiceUi.Wave.SPEAK))
+        // Never stay up forever if the speech engine goes quiet without saying so.
+        closeIn(SPEAK_MAX_MS)
+        Speaker.speak(svc, say) {
+            if (id != session) return@speak
+            this.ui?.let { show(it.copy(wave = VoiceUi.Wave.OFF)) }
+            closeIn(after)
+        }
+    }
+
     private fun outcome(o: Commands.Outcome, said: String) {
         main.removeCallbacks(closer)
         when (o) {
             is Commands.Outcome.Done -> {
-                show(VoiceUi("DONE", live = false, heard = said, text = o.say, bright = true))
                 Haptics.tick(svc)
-                closeIn(1_800)
+                showAndSay(VoiceUi("DONE", live = false, heard = said, text = o.say, bright = true), o.say, after = 700, silentMs = 1_800)
             }
             is Commands.Outcome.Answer -> {
                 val name = Llm.name(svc).uppercase()
-                show(VoiceUi(name, live = false, heard = said, text = o.text, bright = true))
-                closeIn(ANSWER_MS)
+                showAndSay(VoiceUi(name, live = false, heard = said, text = o.text, bright = true), o.text, after = 6_000, silentMs = ANSWER_MS)
             }
             Commands.Outcome.Song -> song()
             is Commands.Outcome.NeedContacts -> problem(
@@ -240,15 +292,18 @@ class Assistant(private val svc: IslandService) {
                     svc.openAppSettings()
                 }),
             )
-            Commands.Outcome.Unknown -> problem(
-                "NOT SURE",
-                "I didn't know what to do with that",
-                heard = said,
-                buttons = listOf(VoiceUi.Button("Search it", true) {
-                    close()
-                    Commands.run(svc, Commands.Action(Commands.Action.Kind.SEARCH, text = said))
-                }),
-            )
+            Commands.Outcome.Unknown -> {
+                problem(
+                    "NOT SURE",
+                    "I didn't know what to do with that",
+                    heard = said,
+                    buttons = listOf(VoiceUi.Button("Search it", true) {
+                        close()
+                        Commands.run(svc, Commands.Action(Commands.Action.Kind.SEARCH, text = said))
+                    }),
+                )
+                Speaker.speak(svc, "Sorry, I'm not sure how to do that.")
+            }
         }
     }
 
@@ -304,14 +359,15 @@ class Assistant(private val svc: IslandService) {
     private fun found(song: SongId.Song) {
         SongId.remember(svc, song)
         Haptics.notice(svc)
-        show(VoiceUi(
+        val ui = VoiceUi(
             "♪ " + song.via.uppercase(), live = false, heard = song.title, text = song.artist, bright = true,
             buttons = listOf(
                 VoiceUi.Button("Spotify", true) { close(); SongId.open(svc, song, spotify = true) },
                 VoiceUi.Button("YouTube", false) { close(); SongId.open(svc, song, spotify = false) },
             ),
-        ))
-        closeIn(SONG_MS)
+        )
+        val say = if (song.artist.isNotBlank()) "That's ${song.title}, by ${song.artist}." else "That's ${song.title}."
+        showAndSay(ui, say, after = SONG_MS, silentMs = SONG_MS)
     }
 
     /**
@@ -321,7 +377,9 @@ class Assistant(private val svc: IslandService) {
     @android.annotation.SuppressLint("MissingPermission") // Checked in song() before we get here.
     private fun record(id: Int): ByteArray {
         val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val rec = AudioRecord(MediaRecorder.AudioSource.MIC, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, RATE))
+        // VOICE_RECOGNITION: raw-ish audio (fine for music), and not mistaken for a recorder app, which would
+        // hide the island.
+        val rec = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, RATE))
         if (rec.state != AudioRecord.STATE_INITIALIZED) {
             rec.release()
             return ByteArray(0)
@@ -368,5 +426,6 @@ class Assistant(private val svc: IslandService) {
         private const val MAX_LISTEN_MS = 15_000L
         private const val ANSWER_MS = 20_000L
         private const val SONG_MS = 25_000L
+        private const val SPEAK_MAX_MS = 40_000L
     }
 }

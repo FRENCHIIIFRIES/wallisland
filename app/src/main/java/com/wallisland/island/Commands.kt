@@ -46,6 +46,10 @@ object Commands {
     // ---- Understanding -----------------------------------------------------------------------------------
 
     /** The phone's own rules. Null when nothing matched. */
+    private val STOP_WORDS = arrayOf(
+        "stop", "cancel", "end", "clear", "off", "kill", "delete", "remove", "dismiss", "reset", "abort", "quit", "finish",
+    )
+
     fun parse(raw: String): Action? {
         val t = raw.lowercase(Locale.ROOT).trim().removeSuffix(".").replace(Regex("\\s+"), " ")
         fun has(vararg w: String) = w.any { Regex("\\b$it\\b").containsMatchIn(t) }
@@ -53,13 +57,21 @@ object Commands {
         if (has("what song", "which song", "what's this song", "what is this song", "identify", "shazam", "name this song", "what's playing", "what is playing")) {
             return Action(Action.Kind.SONG)
         }
+        // "Turn off the 10 minute timer", "cancel the timer", "timer off": stop it. A stop word before the timer
+        // counts; one after it only if nothing says to set one ("set a timer to turn off the oven" sets one).
+        fun stopping(noun: String): Boolean {
+            val i = t.indexOf(noun)
+            val before = if (i > 0) t.substring(0, i) else ""
+            if (STOP_WORDS.any { Regex("\\b$it\\b").containsMatchIn(before) }) return true
+            return has(*STOP_WORDS) && !has("set", "start", "make", "create", "add", "begin", "new", "another")
+        }
         // Timers: "timer for 10 minutes", "set a 5 minute timer", "half an hour timer".
-        if (has("timer")) {
-            if (has("stop", "cancel", "end", "clear")) return Action(Action.Kind.STOP_TIMER)
+        if (has("timer", "timers")) {
+            if (stopping("timer")) return Action(Action.Kind.STOP_TIMER)
             seconds(t)?.let { return Action(Action.Kind.TIMER, it) }
         }
         if (has("stopwatch")) {
-            return Action(if (has("stop", "cancel", "end")) Action.Kind.STOP_TIMER else Action.Kind.STOPWATCH)
+            return Action(if (stopping("stopwatch")) Action.Kind.STOP_TIMER else Action.Kind.STOPWATCH)
         }
         if (has("torch", "flashlight", "flash light", "light")) {
             return Action(if (has("off", "disable", "stop")) Action.Kind.TORCH_OFF else Action.Kind.TORCH_ON)
@@ -162,7 +174,13 @@ object Commands {
                 Outcome.Done("Timer · ${durationText(s)}")
             }
             Action.Kind.STOPWATCH -> { svc?.startStopwatch() ?: return notRunning(); Outcome.Done("Stopwatch started") }
-            Action.Kind.STOP_TIMER -> { svc?.stopTimers() ?: return notRunning(); Outcome.Done("Stopped") }
+            Action.Kind.STOP_TIMER -> {
+                val s = svc ?: return notRunning()
+                val q = s.quickState()
+                if (!q.focusOn && !q.stopwatchOn) return Outcome.Done("No timer is running")
+                s.stopTimers()
+                Outcome.Done(if (q.focusOn) "Timer off" else "Stopwatch stopped")
+            }
             Action.Kind.TORCH_ON, Action.Kind.TORCH_OFF -> {
                 val s = svc ?: return notRunning()
                 val want = a.kind == Action.Kind.TORCH_ON
