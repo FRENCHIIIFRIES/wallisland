@@ -1780,91 +1780,168 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
 
     // ---- Dot pet -------------------------------------------------------------------------------------------
 
-    /** When something last excited the pet (a notification, an unlock, a poke). */
+    /** When something last excited the pet (a notification, an unlock, the torch). */
     private var petExcitedAt = 0L
 
-    /** A tiny creature in the idle pill: it bobs and blinks, sleeps at night, droops when the battery runs low,
-     *  smiles while charging, and jumps when a notification comes in. */
-    private fun drawPet(canvas: Canvas, alpha: Int) {
-        val now = SystemClock.uptimeMillis()
-        val t = now / 1000f
+    /** A swipe on the pill makes the pet look that way for a moment. */
+    private var petLookDir = 0
+    private var petLookUntil = 0L
+
+    /** For tests and the settings preview; null follows the battery, the clock and events. */
+    private var petMoodOverride: PetMood? = null
+
+    /** Each dot's current brightness and colour, eased toward the sprite so changes fade like LEDs. */
+    private val petLevel = FloatArray(PET_ROWS * PET_COLS)
+    private val petColor = IntArray(PET_ROWS * PET_COLS)
+    private var petLastDraw = 0L
+
+    private fun petGlance(dir: Int) {
+        petLookDir = dir
+        petLookUntil = SystemClock.uptimeMillis() + 900
+    }
+
+    private enum class PetMood { IDLE, SLEEPING, HUNGRY, HAPPY, EXCITED }
+
+    private fun petMood(now: Long): PetMood {
+        petMoodOverride?.let { return it }
         val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
         val battery = host.batteryLevel()
-        val charging = host.isCharging()
-        val excited = petExcitedAt != 0L && now - petExcitedAt < PET_EXCITED_MS
-        val mood = when {
-            excited -> PetMood.EXCITED
-            charging -> PetMood.HAPPY
+        return when {
+            petExcitedAt != 0L && now - petExcitedAt in -2_000L until PET_EXCITED_MS -> PetMood.EXCITED
+            host.isCharging() -> PetMood.HAPPY
             battery in 0..20 -> PetMood.HUNGRY
             hour >= 23 || hour < 7 -> PetMood.SLEEPING
             else -> PetMood.IDLE
         }
-        val size = compactSize(13f)
-        val pitch = size / PET_ROWS
+    }
+
+    /**
+     * A little dot cat in the empty pill, drawn like a Glyph matrix: a dim body, a lit face. It breathes,
+     * blinks, glances around and twitches an ear; looks the way you swipe; sleeps at night with drifting
+     * z's; goes grey and glum when the battery is low; blushes with ^ ^ eyes and a floating heart while
+     * charging; and hops, red, when a notification arrives or you unlock.
+     */
+    private fun drawPet(canvas: Canvas, alpha: Int) {
+        val now = SystemClock.uptimeMillis()
+        val t = now / 1000f
+        val mood = petMood(now)
+        val x0 = leftSlotStart()
+        // Fill most of the pill's height, but leave room before the camera for the z's and the heart.
+        val room = pillRect.centerX() - topZone * 0.45f - x0
+        val pitch = min(compactSize(18f) / PET_ROWS, room / (PET_COLS + 3f))
+        if (pitch <= 0f) return
         val r = pitch * 0.42f
-        val x0 = leftSlotStart() + pitch * 0.3f
         val cy = pillRect.top + topZone / 2f
-        val bob = when (mood) {
-            PetMood.EXCITED -> -abs(sin(t * 9f)) * pitch * 1.6f
-            PetMood.SLEEPING -> sin(t * 1.2f) * pitch * 0.25f
-            PetMood.HUNGRY -> pitch * 0.6f + sin(t * 1.5f) * pitch * 0.15f
-            else -> sin(t * 2.4f) * pitch * 0.35f
-        }
-        val top = cy - size / 2f + bob
-        val blink = mood == PetMood.SLEEPING || (now % 3700) < 140
-        val rows = petFrame(mood, blink)
-        dotPaint.color = when (mood) {
+        // Whole-dot moves only, like a real dot matrix: a hop every other beat when excited.
+        val hop = if (mood == PetMood.EXCITED && (now / 240) % 2 == 0L) -pitch else 0f
+        val top = cy - pitch * PET_ROWS / 2f + hop
+
+        val target = petSprite(mood, now)
+        val dt = if (petLastDraw == 0L) 1_000L else (now - petLastDraw).coerceIn(0L, 1_000L)
+        petLastDraw = now
+        val ease = 1f - kotlin.math.exp(-dt / 70f)
+        val breath = 0.5f + 0.5f * sin(t * if (mood == PetMood.SLEEPING) 1.3f else 2.2f)
+        val body = (if (mood == PetMood.SLEEPING) 0.18f else 0.26f) + 0.08f * breath
+        val bodyColor = when (mood) {
             PetMood.EXCITED -> Look.accent
             PetMood.HUNGRY -> Look.GREY
             else -> Look.WHITE
         }
-        // Like a Glyph matrix: the body is unlit dots, the face is lit ones.
-        for ((ri, row) in rows.withIndex()) for ((ci, ch) in row.withIndex()) {
-            if (ch == '.') continue
-            dotPaint.alpha = if (ch == 'o') alpha else (alpha * PET_BODY_ALPHA).roundToInt()
-            canvas.drawCircle(x0 + pitch * (ci + 0.5f), top + pitch * (ri + 0.5f), r, dotPaint)
+        val faceColor = if (mood == PetMood.HUNGRY) Look.GREY else Look.WHITE
+        for (i in target.indices) {
+            val ch = target[i]
+            val goal = when (ch) {
+                '#' -> body
+                'o', 'r' -> 1f
+                'z' -> 0.7f
+                else -> 0f
+            }
+            if (ch != '.') petColor[i] = when (ch) {
+                'r' -> Look.accent
+                '#' -> bodyColor
+                else -> faceColor
+            }
+            petLevel[i] += (goal - petLevel[i]) * ease
+            val level = petLevel[i]
+            if (level < 0.02f) continue
+            dotPaint.color = petColor[i]
+            dotPaint.alpha = (alpha * level).roundToInt()
+            val col = i % PET_COLS
+            val row = i / PET_COLS
+            canvas.drawCircle(x0 + pitch * (col + 0.5f), top + pitch * (row + 0.5f), r, dotPaint)
         }
+
         val right = x0 + pitch * PET_COLS
         when (mood) {
             // Little z's drifting up and fading.
             PetMood.SLEEPING -> for (k in 0 until 2) {
-                val phase = ((t * 0.5f + k * 0.5f) % 1f)
+                val phase = (t * 0.45f + k * 0.5f) % 1f
                 dotPaint.color = Look.GREY
-                dotPaint.alpha = (alpha * (1f - phase)).roundToInt()
-                val zx = right + pitch * (0.6f + phase * 1.2f + k * 0.4f)
-                val zy = top - phase * pitch * 3f
-                for ((dx, dy) in Z_DOTS) canvas.drawCircle(zx + dx * r * 1.3f, zy + dy * r * 1.3f, r * 0.55f, dotPaint)
+                dotPaint.alpha = (alpha * (1f - phase) * 0.9f).roundToInt()
+                val zs = pitch * (0.45f + 0.2f * k)
+                val zx = right + pitch * (1f + phase * 1.2f)
+                val zy = top + pitch * 1.5f - phase * pitch * 3.5f
+                for ((dx, dy) in Z_DOTS) canvas.drawCircle(zx + dx * zs, zy + dy * zs, zs * 0.36f, dotPaint)
             }
             // A heart floating up while it charges.
             PetMood.HAPPY -> {
-                val phase = (t * 0.6f) % 1f
+                val phase = (t * 0.55f) % 1f
                 dotPaint.color = Look.accent
                 dotPaint.alpha = (alpha * (1f - phase)).roundToInt()
-                val hx = right + pitch * 1.2f
-                val hy = top - phase * pitch * 3f
-                for ((dx, dy) in HEART_DOTS) canvas.drawCircle(hx + dx * r * 1.2f, hy + dy * r * 1.2f, r * 0.55f, dotPaint)
+                val hx = right + pitch * 1.4f
+                val hy = top + pitch * 2f - phase * pitch * 4f
+                for ((dx, dy) in HEART_DOTS) canvas.drawCircle(hx + dx * pitch * 0.5f, hy + dy * pitch * 0.5f, r * 0.55f, dotPaint)
             }
             else -> Unit
         }
     }
 
-    private enum class PetMood { IDLE, SLEEPING, HUNGRY, HAPPY, EXCITED }
-
-    /** The sprite for a mood: 7 by 6 dots. '#' is the dim body, 'o' a lit dot (eyes, mouth). */
-    private fun petFrame(mood: PetMood, blink: Boolean): List<String> {
-        val eyes = when {
-            mood == PetMood.SLEEPING -> "#oo#oo#"
-            blink -> "#######"
-            else -> "##o#o##"
+    /**
+     * What each dot of the 9 by 8 cat should show for a mood: '.' off, '#' the dim body, 'o' a lit face dot,
+     * 'r' a lit dot in the accent colour (blush), 'z' a softer lit dot (closed eyes).
+     */
+    private fun petSprite(mood: PetMood, now: Long): CharArray {
+        val g = CharArray(PET_ROWS * PET_COLS) { PET_BODY[it / PET_COLS][it % PET_COLS] }
+        fun set(row: Int, col: Int, ch: Char = 'o') {
+            if (row in 0 until PET_ROWS && col in 0 until PET_COLS && g[row * PET_COLS + col] != '.') g[row * PET_COLS + col] = ch
         }
-        val (m1, m2) = when (mood) {
-            PetMood.HAPPY -> "#o###o#" to "##ooo##"
-            PetMood.EXCITED -> "##ooo##" to "##ooo##"
-            PetMood.HUNGRY -> "##ooo##" to "#o###o#"
-            else -> "#######" to "###o###"
+        // Where it looks: the way you swiped, or now and then a glance of its own.
+        val look = when {
+            now < petLookUntil -> petLookDir
+            mood == PetMood.IDLE -> when (petNoise(now / 2_600) % 10) {
+                0 -> -1
+                1 -> 1
+                else -> 0
+            }
+            else -> 0
         }
-        return listOf(".#####.", eyes, "#######", m1, m2, "#.#.#.#")
+        val left = 2 + look
+        val right = 6 + look
+        val blink = mood != PetMood.SLEEPING && mood != PetMood.HAPPY && now % 4_100 < 220
+        when {
+            // Closed: two short lines.
+            mood == PetMood.SLEEPING || blink -> for (c in listOf(left - 1, left, right, right + 1)) set(5, c, 'z')
+            // ^ ^, a row higher so they don't run into the smile.
+            mood == PetMood.HAPPY -> for (c in listOf(left, right)) { set(3, c); set(4, c - 1); set(4, c + 1) }
+            // Small, tired eyes.
+            mood == PetMood.HUNGRY -> { set(5, left); set(5, right) }
+            // Tall, bright eyes.
+            else -> for (c in listOf(left, right)) { set(4, c); set(5, c) }
+        }
+        when (mood) {
+            PetMood.EXCITED -> { set(6, 3); set(6, 4); set(6, 5); set(7, 4) } // open mouth
+            PetMood.HUNGRY -> { set(6, 4); set(7, 3); set(7, 5) } // frown
+            PetMood.SLEEPING -> set(6, 4)
+            else -> { set(6, 3); set(6, 5); set(7, 4) } // small smile
+        }
+        if (mood == PetMood.HAPPY || mood == PetMood.EXCITED) { set(6, 1, 'r'); set(6, 7, 'r') }
+        // Now and then an ear twitches (folds for a moment).
+        if (mood == PetMood.IDLE && now % 6_300 < 260) g[7] = '.'
+        return g
     }
+
+    /** A cheap, stable pseudo-random number for a time slot. */
+    private fun petNoise(slot: Long): Int = (((slot * 2_654_435_761L) ushr 13) and 0x7FFF).toInt()
 
     // ---- Timers --------------------------------------------------------------------------------------------
 
@@ -2192,6 +2269,7 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
                 // The empty pill as a mini navigation bar: left for Back, right for the last app.
                 if (shownMode == Mode.IDLE && prefs.pillGestures) {
                     buzz()
+                    petGlance(if (vx < 0) -1 else 1)
                     host.navigate(back = vx < 0)
                     springScale.target = 0.94f
                     kick()
@@ -2234,6 +2312,7 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
                 setPressed(false)
                 val wasOn = host.quickState().torch
                 host.quickAction(Quick.TORCH)
+                petExcitedAt = SystemClock.uptimeMillis() - PET_EXCITED_MS + 1_800
                 buzz()
                 showTransient(Transient.StatusT(Glyph.TORCH, if (wasOn) "OFF" else "ON", !wasOn), 1400)
                 return true
@@ -2931,12 +3010,28 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
         /** The lowest island opacity the slider allows. */
         const val MIN_OPACITY = 20
         private const val CALL_CARD_MS = 6_000L
-        private const val PET_ROWS = 6
-        private const val PET_COLS = 7
+        private const val PET_ROWS = 8
+        private const val PET_COLS = 9
+
+        /** The cat's silhouette: ears, a round head, a narrower chin. */
+        private val PET_BODY = listOf(
+            ".#.....#.",
+            "###...###",
+            "#########",
+            "#########",
+            "#########",
+            "#########",
+            "#########",
+            ".#######.",
+        )
         private const val PET_EXCITED_MS = 6_000L
-        private const val PET_BODY_ALPHA = 0.32f
         private const val TRIPLE_TAP_MS = 650L
-        private val Z_DOTS = listOf(-1f to -1f, 0f to -1f, 1f to -1f, 0f to 0f, -1f to 1f, 0f to 1f, 1f to 1f)
+        /** A 4 by 4 dot "Z". */
+        private val Z_DOTS = listOf(
+            -1.5f to -1.5f, -0.5f to -1.5f, 0.5f to -1.5f, 1.5f to -1.5f,
+            0.5f to -0.5f, -0.5f to 0.5f,
+            -1.5f to 1.5f, -0.5f to 1.5f, 0.5f to 1.5f, 1.5f to 1.5f,
+        )
         private val HEART_DOTS = listOf(-1f to -0.6f, 1f to -0.6f, -1.4f to 0.1f, 0f to 0.1f, 1.4f to 0.1f, -0.6f to 0.8f, 0.6f to 0.8f, 0f to 1.4f)
 
         /** The volume bar's "stream" when it drives a Cast / Connect device instead of the phone. */

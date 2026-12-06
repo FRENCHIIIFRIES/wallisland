@@ -61,9 +61,9 @@ class MainActivity : Activity() {
 
         buildHeader(col)
         buildSetup(col)
+        buildAi(col)
         buildTry(col)
         buildShow(col)
-        buildAi(col)
         buildBehaviour(col)
         buildSize(col)
         buildEssentialKey(col)
@@ -956,12 +956,15 @@ class MainActivity : Activity() {
     private fun editGeminiKey() {
         android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Google AI key")
-            .setMessage("Free from Google AI Studio: sign in, tap \"Create API key\", copy it, and paste it here.")
+            .setMessage(
+                "It's free.\n\n1. Tap Get a key (opens Google AI Studio).\n2. Sign in, tap Create API key, then copy it.\n" +
+                    "3. Come back here, tap Google AI key again, then Paste key and Save.",
+            )
             .setPositiveButton("Get a key") { _, _ ->
                 startSafely(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://aistudio.google.com/api-keys")))
             }
             .setNeutralButton("Paste key") { _, _ ->
-                editText("Google AI key", "Starts with AIza…", prefs.geminiKey) { key ->
+                editText("Google AI key", "Paste your key here", copiedKey() ?: prefs.geminiKey) { key ->
                     prefs.geminiKey = key
                     prefs.geminiModel = ""
                     if (key.isBlank()) { refreshAiRow(); return@editText }
@@ -980,6 +983,15 @@ class MainActivity : Activity() {
             .show()
     }
 
+    /** A key that was just copied in AI Studio, so Paste key can fill it in. */
+    private fun copiedKey(): String? = try {
+        val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
+            ?.takeIf { Regex("[A-Za-z0-9_.\\-]{30,120}").matches(it) }
+    } catch (_: Exception) {
+        null
+    }
+
     private fun refreshAiRow() {
         (((aiKeyRow as? LinearLayout)?.getChildAt(0) as? LinearLayout)?.getChildAt(1) as? TextView)?.text = aiKeyText()
     }
@@ -990,6 +1002,8 @@ class MainActivity : Activity() {
             setText(current)
             hint = hintText
             setSingleLine()
+            // Keys: no autocorrect or suggestions mangling them.
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
             setTextColor(Look.WHITE)
             setHintTextColor(Look.GREY)
             typeface = Look.mono(context)

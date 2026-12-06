@@ -134,10 +134,11 @@ design language: black, white, one red, and dots everywhere.
   right to skip, long-press for quick toggles. Tapping outside an expanded island collapses it.
 - **Pill gestures.** On the empty pill: swipe left for Back, swipe right to jump to the last app, and
   triple-tap to toggle the torch (needs *Show above status bar*). Off in Settings → *Pill gestures*.
-- **Dot pet.** A 7×6 dot creature lives in the empty pill, drawn like a Glyph matrix (dim body, lit
-  face). It bobs and blinks, sleeps from 11pm to 7am with drifting z's, goes grey and sad below 20%,
-  smiles with a floating heart while charging, and jumps in red when a notification arrives or you
-  unlock. Off in Settings → *Dot pet*.
+- **Dot pet.** A 9×8 dot cat lives in the empty pill, drawn like a Glyph matrix: a dim body that
+  breathes and a lit face whose dots fade like LEDs. It blinks, glances around, twitches an ear, and
+  looks the way you swipe. It sleeps from 11pm to 7am with drifting Z's, goes grey and glum below 20%,
+  blushes with ^ ^ eyes and a floating heart while charging, and hops, red, when a notification
+  arrives, you unlock, or you triple-tap the torch. Off in Settings → *Dot pet*.
 - **Motion.** Spring-driven morphing between shapes, a press-to-squish response, and cross-faded
   content.
 
