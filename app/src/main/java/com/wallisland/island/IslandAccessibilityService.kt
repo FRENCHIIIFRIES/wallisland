@@ -219,8 +219,8 @@ class IslandAccessibilityService : AccessibilityService() {
                 KeyAction.CAMERA -> launch(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
                 KeyAction.ASSISTANT -> launch(Intent(Intent.ACTION_VOICE_COMMAND))
                 KeyAction.APP -> packageManager.getLaunchIntentForPackage(app)?.let { launch(it) }
-                KeyAction.VOICE -> VoiceActivity.open(this)
-                KeyAction.SONG -> VoiceActivity.open(this, song = true)
+                KeyAction.VOICE -> IslandService.current?.talk(song = false) ?: VoiceActivity.open(this)
+                KeyAction.SONG -> IslandService.current?.talk(song = true) ?: VoiceActivity.open(this, song = true)
             }
         } catch (_: Exception) {
         }

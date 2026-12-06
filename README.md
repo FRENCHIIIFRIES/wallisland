@@ -23,6 +23,8 @@ design language: black, white, one red, and dots everywhere.
 
 ![A Spanish message, translated by Gemini, with replies in Spanish](docs/screens/ai-translate.png)
 
+![Talking to the island: the answer, right in the island](docs/screens/talk.png)
+
 <img src="docs/screens/pet.png" width="320" alt="The dot pet, charging">
 
 ![Notification with quick replies and edge light](docs/screens/notification-actions.png)
@@ -144,12 +146,13 @@ design language: black, white, one red, and dots everywhere.
 
 ## AI and voice (optional)
 
-These use **Google Gemini with your own free key**. Get one at
-[aistudio.google.com/api-keys](https://aistudio.google.com/api-keys), then Settings → *AI · Google
-Gemini* → *Google AI key* → **Paste key**. The key stays on the phone; requests go straight from the
-phone to Google. Wallisland asks Google which models the key can use and picks the newest Flash model
-(rechecked daily). When these features are on, the text of a message (and any audio clip you ask
-about) is sent to Google to answer.
+These use **your own free key from Groq or Google**. In the Wallisland app, open **AI · Groq or Google**
+and tap **Groq key** (from [console.groq.com/keys](https://console.groq.com/keys)) or **Google AI key**
+(from [aistudio.google.com/api-keys](https://aistudio.google.com/api-keys)), then **Paste key**. With
+both saved, *Answers from* picks which one answers. Keys stay on the phone; requests go straight from the
+phone to Groq or Google. Wallisland asks which models the key can use and picks the best one (on Groq,
+GPT-OSS 120B; on Google, the newest Flash), rechecked daily. When these features are on, the text of a
+message, and what you ask the island, is sent to that service to answer.
 
 - **Smart replies and summaries.** For messages you can reply to, Gemini writes three short replies in
   the language the other person wrote in; they replace the stock quick replies after ✎ REPLY. Long
@@ -158,15 +161,18 @@ about) is sent to Google to answer.
 - **Translate messages.** A message in another language than the phone's shows translated, tagged
   TRANSLATED.
 - **Talk to the island.** TALK in the long-press panel (or the Essential Key set to *Talk to the
-  island*) opens a small listening card. Timers, the stopwatch, torch, volume, brightness, ringer
+  island*) turns the island itself into the assistant: a dot wave that moves with your voice, your words
+  as you say them, then the answer, with nothing covering the screen. Swipe it up to stop. (If a phone
+  keeps the microphone from apps without a screen of their own, it falls back to a small card; turn off
+  *Assistant in the island* to always use the card.) Timers, the stopwatch, torch, volume, brightness, ringer
   mode, music controls, notes ("remind me to buy milk"), opening apps, calling contacts, weather and
   web searches are understood on the phone itself, no key needed. Anything else goes to Gemini, which
   either maps it to one of those actions or answers in a sentence or two. Needs the microphone (and
   contacts for "call …"), and speech recognition from the Google app.
-- **What song is this?** SONG in the long-press panel (or the Essential Key) listens for 8 seconds and
-  names the song, with Spotify and YouTube buttons, and keeps it in Recent notifications. It asks
+- **What song is this?** SONG in the long-press panel (or the Essential Key) listens for 8 seconds in
+  the island and names the song, with Spotify and YouTube buttons, and keeps it in Recent notifications. It asks
   [AudD](https://audd.io) first (an optional AudD token in Settings gives more lookups), then Gemini
-  if you have a key.
+  if you have a Google key (Groq can't listen to music).
 
 ## Built to stay on
 

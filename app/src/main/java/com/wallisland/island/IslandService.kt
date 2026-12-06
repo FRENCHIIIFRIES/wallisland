@@ -117,6 +117,7 @@ class IslandService : Service(), IslandHub.Listener, IslandView.Host,
     }
 
     override fun onDestroy() {
+        assistant.close()
         applyPopups(islandShowsNotices = false)
         Steps.stop(this)
         running = false
@@ -167,10 +168,19 @@ class IslandService : Service(), IslandHub.Listener, IslandView.Host,
                 }
             )
         }
+        val n = foregroundNotification()
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIF_ID, n)
+        }
+    }
+
+    private fun foregroundNotification(): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
-        val n = Notification.Builder(this, CHANNEL)
+        return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_island)
             .setContentTitle("Island is on")
             .setContentText("Tap to customise")
@@ -179,10 +189,59 @@ class IslandService : Service(), IslandHub.Listener, IslandView.Host,
             .setShowWhen(false)
             .setCategory(Notification.CATEGORY_SERVICE)
             .build()
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(NOTIF_ID, n)
+    }
+
+    private var micForeground = false
+
+    /**
+     * While the island listens, the service also counts as a microphone service, which is how Android lets
+     * an app without a screen of its own use the mic. Asked for only while the island is on screen (Android
+     * allows it then); if it's refused, the assistant falls back to its card.
+     */
+    fun micForeground(on: Boolean) {
+        if (Build.VERSION.SDK_INT < 30 || micForeground == on) return
+        try {
+            val base = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+            val type = if (on) base or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else base
+            startForeground(NOTIF_ID, foregroundNotification(), type)
+            micForeground = on
+        } catch (_: Exception) {
+            // Not allowed right now; the speech service may still hear us through the accessibility service.
+        }
+    }
+
+    // ---- Talking to the island ---------------------------------------------------------------------------
+
+    private val assistant by lazy { Assistant(this) }
+
+    /** Talk to the island (or [song]: what song is this?), in the island when it can, else in the card. */
+    fun talk(song: Boolean) {
+        val view = island
+        if (!prefs.voiceInIsland || view == null || !view.canShowVoice()) {
+            assistant.close()
+            VoiceActivity.open(this, song)
+            return
+        }
+        if (song) assistant.song() else assistant.talk()
+    }
+
+    fun showVoice(v: VoiceUi?) {
+        island?.showVoice(v)
+    }
+
+    fun voiceLevel(level: Float) {
+        island?.setVoiceLevel(level)
+    }
+
+    override fun voiceClose() = assistant.close()
+
+    fun openAppSettings() {
+        try {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        } catch (_: Exception) {
         }
     }
 
@@ -994,8 +1053,8 @@ class IslandService : Service(), IslandHub.Listener, IslandView.Host,
                 setBrightness(0)
             }
             IslandView.Quick.TIMER -> Unit // the island opens its timer panel itself
-            IslandView.Quick.TALK -> VoiceActivity.open(this)
-            IslandView.Quick.SONG -> VoiceActivity.open(this, song = true)
+            IslandView.Quick.TALK -> talk(song = false)
+            IslandView.Quick.SONG -> talk(song = true)
             IslandView.Quick.RECENT -> Unit // handled by the island itself
         }
         island?.refreshQuick()
@@ -1391,6 +1450,7 @@ class IslandService : Service(), IslandHub.Listener, IslandView.Host,
                     startLockWatch()
                 }
                 Intent.ACTION_SCREEN_OFF -> {
+                    assistant.close()
                     island?.setScreenOn(false)
                     main.removeCallbacks(lockWatch)
                     wasLocked = true

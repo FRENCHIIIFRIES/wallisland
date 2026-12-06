@@ -32,7 +32,7 @@ object Ai {
 
     fun enabled(ctx: Context): Boolean {
         val p = Prefs(ctx)
-        return p.geminiKey.isNotBlank() && (p.aiReplies || p.aiTranslate)
+        return Llm.hasKey(ctx) && (p.aiReplies || p.aiTranslate)
     }
 
     /** Already worked out for this notification and text, if so. */
@@ -119,7 +119,7 @@ object Ai {
             )
             .put("required", JSONArray().put("lang").put("translation").put("summary").put("replies"))
 
-        val out = Gemini.json(ctx, system, user, schema)
+        val out = Llm.json(ctx, system, user, schema)
         val replies = out.optJSONArray("replies")?.let { a -> (0 until a.length()).map { a.optString(it).trim() } }
             .orEmpty().filter { it.isNotEmpty() && it.length <= 40 }.distinct().take(3)
         val lang = out.optString("lang").trim().lowercase()

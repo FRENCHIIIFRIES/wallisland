@@ -918,25 +918,56 @@ class MainActivity : Activity() {
         false
     }
 
-    // ---- AI (Google Gemini) ----------------------------------------------------------------------------
+    // ---- AI (Groq or Google Gemini) ------------------------------------------------------------------------
 
+    private lateinit var groqKeyRow: View
     private lateinit var aiKeyRow: View
+    private lateinit var providerRow: View
+
+    private fun groqKeyText(): String {
+        if (prefs.groqKey.isBlank()) return "Free from console.groq.com. Very fast"
+        val model = Groq.currentModel(this).ifEmpty { "picked on first use" }
+        return "Key saved · model: $model\n${Groq.log}"
+    }
 
     private fun aiKeyText(): String {
-        if (prefs.geminiKey.isBlank()) return "Paste a free key from Google AI Studio to turn on the features below"
+        if (prefs.geminiKey.isBlank()) return "Free from Google AI Studio. Also helps song ID"
         val model = Gemini.currentModel(this).ifEmpty { "picked on first use" }
         return "Key saved · model: $model\n${Gemini.log}"
     }
 
+    private fun providerText(): String = when (Llm.provider(this)) {
+        null -> "Add a Groq or Google key above to turn on the AI features"
+        Llm.Provider.GROQ -> "Groq" + if (prefs.geminiKey.isNotBlank()) " · tap to use Gemini" else ""
+        Llm.Provider.GEMINI -> "Gemini" + if (prefs.groqKey.isNotBlank()) " · tap to use Groq" else ""
+    }
+
     private fun buildAi(col: LinearLayout) {
-        col.addView(sectionLabel("AI · GOOGLE GEMINI"))
+        col.addView(sectionLabel("AI · GROQ OR GOOGLE"))
         val card = card()
-        aiKeyRow = linkRow("Google AI key", aiKeyText()) { editGeminiKey() }
+        groqKeyRow = linkRow("Groq key", groqKeyText()) { editAiKey(groq = true) }
+        card.addView(groqKeyRow)
+        card.addView(divider())
+        aiKeyRow = linkRow("Google AI key", aiKeyText()) { editAiKey(groq = false) }
         card.addView(aiKeyRow)
+        card.addView(divider())
+        providerRow = linkRow("Answers from", providerText()) {
+            val now = Llm.provider(this)
+            if (now == Llm.Provider.GROQ && prefs.geminiKey.isNotBlank()) prefs.aiProvider = "gemini"
+            else if (now == Llm.Provider.GEMINI && prefs.groqKey.isNotBlank()) prefs.aiProvider = "groq"
+            refreshAiRow()
+        }
+        card.addView(providerRow)
         card.addView(divider())
         card.addView(toggleRow("Smart replies & summaries", "Three replies that fit the message, and one line for long chats", prefs.aiReplies) { prefs.aiReplies = it })
         card.addView(divider())
         card.addView(toggleRow("Translate messages", "Messages in another language are translated on the island", prefs.aiTranslate) { prefs.aiTranslate = it })
+        card.addView(divider())
+        card.addView(toggleRow(
+            "Assistant in the island",
+            "Talk and song ID happen inside the island. Off: in a card at the top of the screen",
+            prefs.voiceInIsland,
+        ) { prefs.voiceInIsland = it })
         card.addView(divider())
         card.addView(linkRow("Song ID key (optional)", if (prefs.auddToken.isBlank()) "A few songs a day work without one; an AudD key gives more" else "AudD key saved") {
             editText("AudD key", "From dashboard.audd.io (free trial). Leave empty to use the few free tries a day, then Gemini.", prefs.auddToken) {
@@ -946,32 +977,46 @@ class MainActivity : Activity() {
         })
         col.addView(card)
         col.addView(hint(
-            "With a key, the text of messages that get smart replies, summaries or translation is sent to Google's " +
-                "Gemini API (your own account) to work them out. Nothing is sent without a key. Voice answers and " +
-                "song recognition use it too.",
+            "With a key, the text of messages that get smart replies, summaries or translation, and what you ask the " +
+                "island, is sent to Groq or Google (your own account) to work them out. Nothing is sent without a key. " +
+                "Song ID sends a few seconds of audio to AudD, and to Gemini if you have a Google key.",
         ))
     }
 
-    /** Paste the key; it's checked against Google straight away, which also picks the model. */
-    private fun editGeminiKey() {
+    /** Paste a key; it's checked straight away, which also picks the model. */
+    private fun editAiKey(groq: Boolean) {
+        val name = if (groq) "Groq key" else "Google AI key"
+        val site = if (groq) "console.groq.com/keys" else "aistudio.google.com/api-keys"
+        val steps = if (groq) {
+            "It's free.\n\n1. Tap Get a key (opens the Groq console).\n2. Sign in, tap Create API Key, then copy it.\n" +
+                "3. Come back here, tap Groq key again, then Paste key and Save."
+        } else {
+            "It's free.\n\n1. Tap Get a key (opens Google AI Studio).\n2. Sign in, tap Create API key, then copy it.\n" +
+                "3. Come back here, tap Google AI key again, then Paste key and Save."
+        }
         android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Google AI key")
-            .setMessage(
-                "It's free.\n\n1. Tap Get a key (opens Google AI Studio).\n2. Sign in, tap Create API key, then copy it.\n" +
-                    "3. Come back here, tap Google AI key again, then Paste key and Save.",
-            )
+            .setTitle(name)
+            .setMessage(steps)
             .setPositiveButton("Get a key") { _, _ ->
-                startSafely(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://aistudio.google.com/api-keys")))
+                startSafely(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://$site")))
             }
             .setNeutralButton("Paste key") { _, _ ->
-                editText("Google AI key", "Paste your key here", copiedKey() ?: prefs.geminiKey) { key ->
-                    prefs.geminiKey = key
-                    prefs.geminiModel = ""
+                val saved = if (groq) prefs.groqKey else prefs.geminiKey
+                editText(name, "Paste your key here", copiedKey() ?: saved) { key ->
+                    if (groq) {
+                        prefs.groqKey = key
+                        prefs.groqModel = ""
+                        if (key.isNotBlank()) prefs.aiProvider = "groq"
+                    } else {
+                        prefs.geminiKey = key
+                        prefs.geminiModel = ""
+                        if (key.isNotBlank() && prefs.groqKey.isBlank()) prefs.aiProvider = "gemini"
+                    }
                     if (key.isBlank()) { refreshAiRow(); return@editText }
                     toast("Checking the key…")
                     Thread {
                         val msg = try {
-                            "Works · using ${Gemini.test(this)}"
+                            "Works · using " + if (groq) Groq.test(this) else Gemini.test(this)
                         } catch (e: Exception) {
                             e.message ?: "Couldn't check the key"
                         }
@@ -993,7 +1038,10 @@ class MainActivity : Activity() {
     }
 
     private fun refreshAiRow() {
-        (((aiKeyRow as? LinearLayout)?.getChildAt(0) as? LinearLayout)?.getChildAt(1) as? TextView)?.text = aiKeyText()
+        fun sub(row: View) = ((row as? LinearLayout)?.getChildAt(0) as? LinearLayout)?.getChildAt(1) as? TextView
+        sub(groqKeyRow)?.text = groqKeyText()
+        sub(aiKeyRow)?.text = aiKeyText()
+        sub(providerRow)?.text = providerText()
     }
 
     /** A one-line text prompt in the app's dialog style. */

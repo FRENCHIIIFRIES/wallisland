@@ -1,0 +1,195 @@
+package com.wallisland.island
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * Groq's API (OpenAI-compatible), with the user's own key from console.groq.com/keys. Very fast, with a
+ * free tier. Requests go straight from the phone to Groq.
+ *
+ * Like Gemini, the model isn't hard-coded: the key's model list is checked once a day and the best one
+ * for short structured answers is kept (GPT-OSS 120B, then 20B, then whatever else can chat).
+ */
+object Groq {
+    private const val BASE = "https://api.groq.com/openai/v1"
+    private const val FALLBACK_MODEL = "openai/gpt-oss-120b"
+    private const val MODEL_TTL_MS = 24 * 60 * 60_000L
+
+    /** Best first. All of these support strict JSON schemas on Groq. */
+    private val PREFERRED = listOf("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b", "meta-models/muse-spark-open")
+
+    @Volatile var log = "Not used yet"
+        private set
+
+    fun hasKey(ctx: Context) = Prefs(ctx).groqKey.isNotBlank()
+
+    fun currentModel(ctx: Context): String = Prefs(ctx).groqModel
+
+    /** One request that must come back as a JSON object matching [schema]. Blocking. */
+    fun json(ctx: Context, system: String, user: String, schema: JSONObject): JSONObject {
+        val key = Prefs(ctx).groqKey.trim()
+        if (key.isEmpty()) throw Gemini.GeminiException("No Groq key")
+        val model = model(ctx, key)
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", system))
+            .put(JSONObject().put("role", "user").put("content", user))
+        val strict = JSONObject()
+            .put("model", model)
+            .put("messages", messages)
+            .put("temperature", 0.4)
+            .put("max_completion_tokens", 1024)
+            .put(
+                "response_format",
+                JSONObject().put("type", "json_schema").put(
+                    "json_schema",
+                    JSONObject().put("name", "answer").put("strict", true).put("schema", strictSchema(schema)),
+                ),
+            )
+            .apply {
+                // Keep the thinking short: island answers should land in a second.
+                if (model.startsWith("openai/gpt-oss")) put("reasoning_effort", "low")
+                if (model.startsWith("openai/gpt-oss") || model.startsWith("qwen/")) put("include_reasoning", false)
+            }
+        val response = try {
+            post("$BASE/chat/completions", key, strict)
+        } catch (e: HttpError) {
+            if (e.code != 400) throw e.friendly()
+            // A model without strict schemas (or a parameter it doesn't know): plain JSON mode, schema in words.
+            val loose = JSONObject()
+                .put("model", model)
+                .put(
+                    "messages",
+                    JSONArray()
+                        .put(
+                            JSONObject().put("role", "system").put(
+                                "content",
+                                system + "\n\nReply with only a JSON object that matches this JSON schema:\n" + schema.toString(),
+                            ),
+                        )
+                        .put(JSONObject().put("role", "user").put("content", user)),
+                )
+                .put("temperature", 0.4)
+                .put("max_completion_tokens", 1024)
+                .put("response_format", JSONObject().put("type", "json_object"))
+            try {
+                post("$BASE/chat/completions", key, loose)
+            } catch (e2: HttpError) {
+                throw e2.friendly()
+            }
+        }
+        val content = response.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content").orEmpty()
+            .trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        if (content.isEmpty()) throw Gemini.GeminiException("Empty answer from Groq")
+        log = "OK with $model"
+        return JSONObject(content)
+    }
+
+    /** Checks a pasted key by listing its models. Blocking. Returns the model it picked. */
+    fun test(ctx: Context): String {
+        val key = Prefs(ctx).groqKey.trim()
+        if (key.isEmpty()) throw Gemini.GeminiException("No Groq key")
+        Prefs(ctx).groqModelAt = 0L
+        return model(ctx, key)
+    }
+
+    private fun model(ctx: Context, key: String): String {
+        val prefs = Prefs(ctx)
+        val now = System.currentTimeMillis()
+        if (prefs.groqModel.isNotEmpty() && now - prefs.groqModelAt < MODEL_TTL_MS) return prefs.groqModel
+        val picked = try {
+            pickModel(request("$BASE/models", key, null))
+        } catch (e: HttpError) {
+            throw e.friendly()
+        } catch (_: Exception) {
+            null
+        } ?: prefs.groqModel.ifEmpty { FALLBACK_MODEL }
+        prefs.groqModel = picked
+        prefs.groqModelAt = now
+        return picked
+    }
+
+    /** The best chat model in the key's list: a preferred one if present, else any that isn't speech or a guard. */
+    fun pickModel(list: JSONObject): String? {
+        val data = list.optJSONArray("data") ?: return null
+        val ids = (0 until data.length()).mapNotNull { i ->
+            data.optJSONObject(i)?.takeIf { it.optBoolean("active", true) }?.optString("id")?.takeIf { it.isNotEmpty() }
+        }
+        PREFERRED.firstOrNull { it in ids }?.let { return it }
+        val skip = Regex("whisper|guard|tts|orpheus|playai|distil|compound|vision|embed", RegexOption.IGNORE_CASE)
+        return ids.firstOrNull { !skip.containsMatchIn(it) }
+    }
+
+    /**
+     * Strict mode wants every property required and no extras allowed; length limits aren't part of the
+     * supported subset, so they're dropped (the app trims lists itself).
+     */
+    fun strictSchema(schema: JSONObject): JSONObject {
+        val out = JSONObject(schema.toString())
+        fun fix(o: JSONObject) {
+            o.remove("maxItems")
+            o.remove("minItems")
+            if (o.optString("type") == "object") {
+                val props = o.optJSONObject("properties") ?: JSONObject()
+                o.put("additionalProperties", false)
+                o.put("required", JSONArray(props.keys().asSequence().toList()))
+                props.keys().forEach { k -> props.optJSONObject(k)?.let { fix(it) } }
+            }
+            o.optJSONObject("items")?.let { fix(it) }
+        }
+        fix(out)
+        return out
+    }
+
+    // ---- HTTP --------------------------------------------------------------------------------------------
+
+    private class HttpError(val code: Int, val body: String) : Exception("HTTP $code") {
+        fun friendly(): Gemini.GeminiException {
+            val msg = try {
+                JSONObject(body).optJSONObject("error")?.optString("message").orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+            val text = when {
+                code == 401 -> "That Groq key isn't valid"
+                code == 429 -> "Groq's free limit is used up for now"
+                code == 403 -> "Groq refused this key (${msg.take(80)})"
+                msg.isNotEmpty() -> msg.take(120)
+                else -> "Groq said $code"
+            }
+            log = text
+            return Gemini.GeminiException(text)
+        }
+    }
+
+    private fun post(url: String, key: String, body: JSONObject): JSONObject = request(url, key, body)
+
+    private fun request(url: String, key: String, body: JSONObject?): JSONObject {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.connectTimeout = 10_000
+        conn.readTimeout = 25_000
+        conn.setRequestProperty("Authorization", "Bearer $key")
+        try {
+            if (body != null) {
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                conn.outputStream.use { it.write(body.toString().toByteArray()) }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) throw HttpError(code, text)
+            return JSONObject(text)
+        } catch (e: HttpError) {
+            throw e
+        } catch (_: java.io.IOException) {
+            log = "No connection to Groq"
+            throw Gemini.GeminiException("No connection to Groq")
+        } finally {
+            conn.disconnect()
+        }
+    }
+}

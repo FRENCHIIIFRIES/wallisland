@@ -63,7 +63,24 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putString("gemini_model", v).apply()
     var geminiModelAt by long("gemini_model_at", 0L)
 
-    /** AI reply suggestions and summaries, and translation, for notifications (need the Gemini key). */
+    /** Groq key from console.groq.com/keys, and the model picked for it. */
+    var groqKey: String
+        get() = sp.getString("groq_key", "") ?: ""
+        set(v) = sp.edit().putString("groq_key", v.trim()).apply()
+    var groqModel: String
+        get() = sp.getString("groq_model", "") ?: ""
+        set(v) = sp.edit().putString("groq_model", v).apply()
+    var groqModelAt by long("groq_model_at", 0L)
+
+    /** Which AI answers when both keys are saved: "groq" or "gemini". Empty: Groq if it has a key. */
+    var aiProvider: String
+        get() = sp.getString("ai_provider", "") ?: ""
+        set(v) = sp.edit().putString("ai_provider", v).apply()
+
+    /** Talk to the island / song ID inside the island itself, rather than in a card on screen. */
+    var voiceInIsland by bool("voice_in_island", true)
+
+    /** AI reply suggestions and summaries, and translation, for notifications (need an AI key). */
     var aiReplies by bool("ai_replies", true)
     var aiTranslate by bool("ai_translate", true)
 

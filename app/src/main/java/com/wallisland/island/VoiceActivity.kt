@@ -1,7 +1,6 @@
 package com.wallisland.island
 
 import android.app.Activity
-import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -232,18 +231,18 @@ class VoiceActivity : Activity() {
             show(Commands.run(this, local))
             return
         }
-        if (!Gemini.hasKey(this)) {
+        if (!Llm.hasKey(this)) {
             show(Commands.run(this, Commands.Action(Commands.Action.Kind.SEARCH, text = text)))
             return
         }
         header.text = "THINKING"
-        status.text = "✦ Asking Gemini…"
+        status.text = "✦ Asking ${Llm.name(this)}…"
         wave.thinking = true
         Thread {
             val a = try {
-                Commands.askGemini(this, text)
+                Commands.askAi(this, text)
             } catch (e: Exception) {
-                runOnUiThread { wave.thinking = false; problem("GEMINI", e.message ?: "Gemini didn't answer") }
+                runOnUiThread { wave.thinking = false; problem(Llm.name(this).uppercase(), e.message ?: "No answer") }
                 return@Thread
             }
             runOnUiThread {
@@ -263,7 +262,7 @@ class VoiceActivity : Activity() {
                 main.postDelayed(closeLater, 1400)
             }
             is Commands.Outcome.Answer -> {
-                header.text = "GEMINI"
+                header.text = Llm.name(this).uppercase()
                 status.text = o.text
                 status.setTextColor(Look.WHITE)
                 status.textSize = 15f
@@ -373,34 +372,10 @@ class VoiceActivity : Activity() {
         status.text = song.artist
         status.setTextColor(Look.WHITE)
         Haptics.notice(this)
-        val q = "${song.title} ${song.artist}".trim()
-        button("Spotify", filled = true) { open("spotify:search:$q", "https://open.spotify.com/search/" + android.net.Uri.encode(q)) }
-        button("YouTube") { open(null, "https://music.youtube.com/search?q=" + android.net.Uri.encode(q)) }
-        // Keep it in the island's recent list so it can be found again later.
-        val pi = PendingIntent.getActivity(
-            this, q.hashCode(), Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://open.spotify.com/search/" + android.net.Uri.encode(q))),
-            PendingIntent.FLAG_IMMUTABLE,
-        )
-        IslandHub.addQuiet(
-            Notice(
-                key = "song:" + SystemClock.uptimeMillis(), pkg = packageName, appName = "Song ID", title = song.title,
-                text = song.artist, icon = getDrawable(R.drawable.ic_stat_island), avatar = null, intent = pi, autoCancel = false,
-                color = Look.accent,
-            ),
-        )
+        button("Spotify", filled = true) { SongId.open(this, song, spotify = true); finish() }
+        button("YouTube") { SongId.open(this, song, spotify = false); finish() }
+        SongId.remember(this, song)
         main.postDelayed(closeLater, 20_000)
-    }
-
-    private fun open(app: String?, web: String) {
-        val tries = listOfNotNull(app, web).map { Intent(Intent.ACTION_VIEW, android.net.Uri.parse(it)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-        for (i in tries) {
-            try {
-                startActivity(i)
-                finish()
-                return
-            } catch (_: Exception) {
-            }
-        }
     }
 
     override fun onDestroy() {

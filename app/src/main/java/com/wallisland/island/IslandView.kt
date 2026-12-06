@@ -49,6 +49,9 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
         /** Pill gestures: Back, or jump to the last app. */
         fun navigate(back: Boolean)
 
+        /** The talk / song card was swiped away or tapped outside: stop listening. */
+        fun voiceClose()
+
         /** Sets [stream] to [level] (dragging the volume bar) and returns the level it ended up at. */
         fun setVolume(stream: Int, level: Int): Int
 
@@ -96,7 +99,7 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
 
     private enum class Mode {
         IDLE, CALL, CALL_CARD, LIVE, MEDIA, MEDIA_EXPANDED, NOTICE, CHARGING, RINGER, UNLOCK, BUDS, TOGGLES, VOLUME,
-        STATUS, PEEK, HISTORY, TIMERS, NET, CAR,
+        STATUS, PEEK, HISTORY, TIMERS, NET, CAR, VOICE,
     }
 
     private sealed class Transient {
@@ -317,6 +320,9 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
     private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val chipPaint = textPaint(Look.monoBold(context), 11.5f, Look.WHITE)
 
+    /** Answers on the talk card: a little bigger than notification text, and white. */
+    private val voiceBrightPaint = textPaint(Look.mono(context), 13f, Look.WHITE)
+
     /** The secondary text colour: plain grey, or a brighter one on a see-through island. */
     private var greyText = Look.GREY
     private val box = RectF()
@@ -367,7 +373,7 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
     private fun applyLegibility() {
         val see = opacity() < 0.8f
         val r = if (see) context.dp(if (prefs.glassAllOver) 2.4f else 1.6f) else 0f
-        for (p in listOf(titlePaint, bodyPaint, labelPaint, bigDotPaint, glyphPaint, chipPaint)) {
+        for (p in listOf(titlePaint, bodyPaint, labelPaint, bigDotPaint, glyphPaint, chipPaint, voiceBrightPaint)) {
             if (r > 0f) p.setShadowLayer(r, 0f, context.dp(0.4f), 0xB0000000.toInt()) else p.clearShadowLayer()
         }
         // Secondary grey text a step brighter on glass, where whatever is behind lightens the pill.
@@ -710,6 +716,8 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
         val mode = when {
             // A ringing call outranks everything: it's the one thing that can't wait.
             c?.ringing == true -> Mode.CALL_CARD
+            // You're talking to it: nothing else interrupts.
+            voice != null -> Mode.VOICE
             t is Transient.NoticeT -> Mode.NOTICE
             t is Transient.ChargeT -> Mode.CHARGING
             t is Transient.RingerT -> Mode.RINGER
@@ -752,6 +760,7 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
             Mode.VOLUME, Mode.NET -> idleW + 2 * context.dp(SIDE_DP) + context.dp(24f) to idleH + context.dp(22f)
             Mode.MEDIA_EXPANDED -> bigW to idleH + context.dp(172f)
             Mode.CALL_CARD -> bigW to idleH + context.dp(64f)
+            Mode.VOICE -> bigW to idleH + voiceExtra.roundToInt()
             Mode.HISTORY -> bigW to idleH + context.dp(14f + HISTORY_ROW_DP * historyItems.size.coerceAtLeast(1))
         }
         val previewing = SystemClock.uptimeMillis() < previewUntil
@@ -788,6 +797,8 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
             Mode.TOGGLES -> Mode.TOGGLES
             Mode.TIMERS -> Mode.TIMERS
             Mode.CAR -> "car" + media?.playing
+            // Updates in place as words come in; no cross-fade per word.
+            Mode.VOICE -> Mode.VOICE
             Mode.IDLE -> Mode.IDLE
         }
         if (mode != pendingMode || token != pendingToken) {
@@ -858,7 +869,7 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
     private fun needsTicker() = screenOn && springAlpha.value > 0f && (
         ((shownMode == Mode.MEDIA || shownMode == Mode.MEDIA_EXPANDED) && media?.playing == true) ||
             (shownMode == Mode.IDLE && prefs.dotPet) ||
-            shownMode == Mode.CALL || shownMode == Mode.CALL_CARD || shownMode == Mode.UNLOCK || shownMode == Mode.CHARGING || shownMode == Mode.PEEK ||
+            shownMode == Mode.VOICE || shownMode == Mode.CALL || shownMode == Mode.CALL_CARD || shownMode == Mode.UNLOCK || shownMode == Mode.CHARGING || shownMode == Mode.PEEK ||
             (shownMode == Mode.LIVE && currentLive()?.let {
                 it.kind == LiveInfo.Kind.TIMER || it.kind == LiveInfo.Kind.DELIVERY || it.kind == LiveInfo.Kind.EVENT || it.indeterminate
             } == true)
@@ -962,6 +973,7 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
             Mode.TOGGLES -> drawToggles(canvas, alpha)
             Mode.TIMERS -> drawTimers(canvas, alpha)
             Mode.CAR -> drawCar(canvas, alpha)
+            Mode.VOICE -> drawVoice(canvas, alpha)
             Mode.VOLUME -> (shownTransient as? Transient.VolumeT)?.let { drawVolume(canvas, it, alpha) }
             Mode.STATUS -> (shownTransient as? Transient.StatusT)?.let { drawStatus(canvas, it, alpha) }
             Mode.PEEK -> drawPeek(canvas, alpha)
@@ -1778,6 +1790,147 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
         canvas.drawCircle(x, pillRect.top + topZone / 2f, context.dp(2.2f), dotPaint)
     }
 
+    // ---- Talking to the island ----------------------------------------------------------------------------
+
+    private var voice: VoiceUi? = null
+    private var voiceLevel = 0f
+    private var voiceExtra = 0f
+    private val voiceHits = ArrayList<Pair<RectF, VoiceUi.Button>>()
+
+    /** Whether a talk / song card would actually be seen right now. */
+    fun canShowVoice() = !hidden && prefs.enabled && screenOn
+
+    /** Shows (or with null, closes) the talk / song card. */
+    fun showVoice(v: VoiceUi?) {
+        val opening = voice == null && v != null
+        voice = v
+        if (v != null) {
+            if (opening) {
+                togglesOpen = false
+                closeHistory()
+                closeTimers()
+                closeCar()
+                mediaExpanded = false
+            }
+            voiceExtra = voiceHeight(v)
+        } else {
+            voiceLevel = 0f
+        }
+        resolve()
+        kick()
+    }
+
+    fun setVoiceLevel(level: Float) {
+        voiceLevel = voiceLevel * 0.4f + level * 0.6f
+    }
+
+    private fun voiceTextWidth() = min(resources.displayMetrics.widthPixels - context.dp(24f), context.dp(360f)) - context.dp(44f)
+
+    private fun voiceHeight(v: VoiceUi): Float {
+        val w = voiceTextWidth().toFloat()
+        var h = context.dp(8f).toFloat()
+        if (v.wave != VoiceUi.Wave.OFF) h += context.dp(VOICE_WAVE_DP + 10f)
+        h += wrap(v.heard, titlePaint, w, 2).size * context.dp(20f)
+        h += wrap(v.text, voiceTextPaint(v), w, VOICE_TEXT_LINES).size * context.dp(18f)
+        if (v.buttons.isNotEmpty()) h += context.dp(44f)
+        return h + context.dp(14f)
+    }
+
+    private fun voiceTextPaint(v: VoiceUi): TextPaint = if (v.bright) voiceBrightPaint else bodyPaint
+
+    /**
+     * The island as an assistant: the header with a red dot while the mic is open, a dot wave that moves with
+     * your voice (and ripples red while it thinks), what it heard in bold, then the answer, and buttons.
+     */
+    private fun drawVoice(canvas: Canvas, alpha: Int) {
+        val v = voice ?: return
+        val done = v.header == "DONE"
+        drawHeader(
+            canvas, v.header, v.right, alpha,
+            dotColor = when {
+                v.live -> Look.accent
+                done -> Look.WHITE
+                else -> Look.GREY
+            },
+        )
+        val x = pillRect.left + context.dp(22f)
+        val w = pillRect.width() - context.dp(44f)
+        var y = pillRect.top + topZone + context.dp(8f)
+        if (v.wave != VoiceUi.Wave.OFF) {
+            drawVoiceWave(canvas, x, y, w, context.dp(VOICE_WAVE_DP).toFloat(), v.wave, alpha)
+            y += context.dp(VOICE_WAVE_DP + 10f)
+        }
+        titlePaint.alpha = alpha
+        for (line in wrap(v.heard, titlePaint, w, 2)) {
+            drawText(canvas, line, x, y + context.dp(10f), w, titlePaint, centerY = true)
+            y += context.dp(20f)
+        }
+        val tp = voiceTextPaint(v)
+        tp.alpha = alpha
+        for (line in wrap(v.text, tp, w, VOICE_TEXT_LINES)) {
+            drawText(canvas, line, x, y + context.dp(9f), w, tp, centerY = true)
+            y += context.dp(18f)
+        }
+        voiceHits.clear()
+        if (v.buttons.isNotEmpty()) {
+            val h = context.dp(30f).toFloat()
+            val cy = y + context.dp(8f) + h / 2f
+            var bx = x - context.dp(6f)
+            chipPaint.alpha = alpha
+            for (b in v.buttons) {
+                val label = fit(b.label.uppercase(), chipPaint, context.dp(120f).toFloat())
+                val bw = chipPaint.measureText(label) + context.dp(24f)
+                if (bx + bw > pillRect.right - context.dp(16f)) break
+                val rect = RectF(bx, cy - h / 2f, bx + bw, cy + h / 2f)
+                dotPaint.color = if (b.primary) Look.WHITE else Look.RAISED
+                dotPaint.alpha = alpha
+                canvas.drawRoundRect(rect, h / 2f, h / 2f, dotPaint)
+                chipPaint.color = if (b.primary) Look.BLACK else Look.WHITE
+                chipPaint.alpha = alpha
+                drawText(canvas, label, bx + context.dp(12f), cy, bw, chipPaint, centerY = true)
+                chipPaint.color = Look.WHITE
+                voiceHits += rect to b
+                bx += bw + context.dp(8f)
+            }
+        }
+    }
+
+    /** A strip of dots that dance with your voice (or the music), and ripple in red while it thinks. */
+    private fun drawVoiceWave(canvas: Canvas, x: Float, top: Float, w: Float, h: Float, mode: VoiceUi.Wave, alpha: Int) {
+        val rows = 5
+        val pitch = h / rows
+        val cols = (w / (pitch * 1.25f)).toInt().coerceAtLeast(8)
+        val colPitch = w / cols
+        val r = pitch * 0.3f
+        val t = SystemClock.uptimeMillis() / 1000f
+        for (c in 0 until cols) {
+            val center = abs(c - (cols - 1) / 2f) / (cols / 2f)
+            val wobble = (sin(t * 7f + c * 0.9f) + 1f) / 2f
+            val level = when (mode) {
+                VoiceUi.Wave.THINK -> 0.25f + 0.5f * ((sin(t * 3f - c * 0.45f) + 1f) / 2f)
+                else -> (0.15f + voiceLevel * (1.2f - center) * (0.55f + 0.45f * wobble)).coerceIn(0.15f, 1f)
+            }
+            val lit = (level * rows).toInt().coerceIn(1, rows)
+            for (row in 0 until rows) {
+                val on = abs(row - (rows - 1) / 2f) < lit / 2f + 0.01f
+                dotPaint.color = when {
+                    !on -> Look.DOT_OFF
+                    mode == VoiceUi.Wave.THINK -> Look.accent
+                    else -> Look.WHITE
+                }
+                dotPaint.alpha = alpha
+                canvas.drawCircle(x + colPitch * (c + 0.5f), top + pitch * (row + 0.5f), r, dotPaint)
+            }
+        }
+    }
+
+    private fun tapVoice(x: Float, y: Float) {
+        val v = voice ?: return
+        buzz()
+        voiceHits.firstOrNull { it.first.contains(x, y) }?.let { it.second.onTap(); return }
+        v.onTap?.invoke() ?: host.voiceClose()
+    }
+
     // ---- Dot pet -------------------------------------------------------------------------------------------
 
     /** When something last excited the pet (a notification, an unlock, the torch). */
@@ -2323,6 +2476,7 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+            if (voice != null) host.voiceClose()
             if (mediaExpanded) { mediaExpanded = false; resolve() }
             if (callExpanded) { callExpanded = false; resolve() }
             closeHistory()
@@ -2393,6 +2547,7 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
             Mode.TOGGLES -> tapToggles(x, y)
             Mode.TIMERS -> tapTimers(x, y)
             Mode.CAR -> tapCar(x, y)
+            Mode.VOICE -> tapVoice(x, y)
         }
     }
 
@@ -2648,6 +2803,7 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
             Mode.TOGGLES -> { closeToggles(); return }
             Mode.TIMERS -> { closeTimers(); return }
             Mode.CAR -> { closeCar(); return }
+            Mode.VOICE -> { host.voiceClose(); return }
             Mode.IDLE -> Unit
         }
         resolve()
@@ -3051,6 +3207,8 @@ class IslandView(context: Context, private val prefs: Prefs, private val host: H
          * Kept small so they fit in the gap between the status-bar icons.
          */
         private const val SIDE_DP = 20f
+        private const val VOICE_WAVE_DP = 26f
+        private const val VOICE_TEXT_LINES = 5
         private const val ART_DP = 76f
 
         /** Half-width kept clear around the camera hole in compact states. */

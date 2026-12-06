@@ -124,7 +124,7 @@ object Commands {
         Regex("(\\d{1,3})\\s*(%|percent)?").find(t)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(0, 100)
 
     /** Ask Gemini to map a request to an action, or answer it. Blocking. */
-    fun askGemini(ctx: Context, said: String): Action? {
+    fun askAi(ctx: Context, said: String): Action? {
         val kinds = Action.Kind.values().joinToString(", ") { it.name }
         val system = """
             You turn a spoken request to a phone's status-bar island into one action, as JSON.
@@ -146,7 +146,7 @@ object Commands {
                     .put("text", JSONObject().put("type", "string")),
             )
             .put("required", JSONArray().put("action").put("number").put("text"))
-        val out = Gemini.json(ctx, system, said, schema)
+        val out = Llm.json(ctx, system, said, schema)
         val kind = Action.Kind.values().firstOrNull { it.name == out.optString("action") } ?: return null
         return Action(kind, out.optInt("number"), out.optString("text").trim())
     }

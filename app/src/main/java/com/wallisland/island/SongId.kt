@@ -32,6 +32,44 @@ object SongId {
         return header.array() + pcm
     }
 
+    /** Keeps a found song in the island's recent list, so it can be found again later. */
+    fun remember(ctx: Context, song: Song) {
+        val q = query(song)
+        val pi = android.app.PendingIntent.getActivity(
+            ctx, q.hashCode(),
+            android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(spotifyWeb(q))),
+            android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        IslandHub.addQuiet(
+            Notice(
+                key = "song:" + android.os.SystemClock.uptimeMillis(), pkg = ctx.packageName, appName = "Song ID",
+                title = song.title, text = song.artist, icon = ctx.getDrawable(R.drawable.ic_stat_island), avatar = null,
+                intent = pi, autoCancel = false, color = Look.accent,
+            ),
+        )
+    }
+
+    /** Opens the song in Spotify (the app, else the website) or YouTube Music. */
+    fun open(ctx: Context, song: Song, spotify: Boolean) {
+        val q = query(song)
+        val tries = if (spotify) listOf("spotify:search:$q", spotifyWeb(q))
+        else listOf("https://music.youtube.com/search?q=" + android.net.Uri.encode(q))
+        for (uri in tries) {
+            try {
+                ctx.startActivity(
+                    android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(uri))
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                return
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun query(song: Song) = "${song.title} ${song.artist}".trim()
+
+    private fun spotifyWeb(q: String) = "https://open.spotify.com/search/" + android.net.Uri.encode(q)
+
     /** Blocking: call off the main thread. Null when neither service recognised it. */
     fun identify(ctx: Context, wav: ByteArray): Song? {
         val audd = try {
