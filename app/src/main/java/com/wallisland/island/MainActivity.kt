@@ -1064,6 +1064,16 @@ class MainActivity : Activity() {
                 "\n" + (IslandService.current?.wake?.log ?: ""),
         ) { TrainActivity.open(this) })
         card.addView(divider())
+        card.addView(toggleRow(
+            "Double-check with Groq",
+            "When it thinks it heard “${prefs.wakeName}”, Groq's Whisper checks that half-second first (about a hundredth " +
+                "of a cent each). Stops it waking by mistake. Needs the Groq key",
+            prefs.wakeVerify,
+        ) {
+            prefs.wakeVerify = it
+            IslandService.current?.wake?.reload()
+        })
+        card.addView(divider())
         val sensitivityNames = listOf("Strict (fewer false wakes)", "Normal", "Relaxed (wakes more easily)")
         lateinit var sensitivityRow: View
         sensitivityRow = linkRow("Wake sensitivity", sensitivityNames[prefs.wakeSensitivity.coerceIn(0, 2)] + " · tap to change") {

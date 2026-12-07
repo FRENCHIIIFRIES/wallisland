@@ -94,6 +94,9 @@ class Prefs(context: Context) {
         get() = sp.getString("phone_voice", "") ?: ""
         set(v) = sp.edit().putString("phone_voice", v).apply()
 
+    /** With a Groq key: confirm each wake with Whisper before opening, which stops false wakes. */
+    var wakeVerify by bool("wake_verify", true)
+
     /** How readily the trained wake word fires: 0 strict, 1 normal, 2 relaxed. */
     var wakeSensitivity: Int
         get() = sp.getInt("wake_sensitivity", 1)

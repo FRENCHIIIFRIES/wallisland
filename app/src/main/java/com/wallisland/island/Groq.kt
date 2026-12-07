@@ -129,6 +129,47 @@ object Groq {
         }
     }
 
+    /**
+     * What's said in a short [wav] clip, by Whisper (Groq's speech-to-text: about $0.04 an hour of audio,
+     * billed at 10 seconds minimum, so about a hundredth of a cent per clip). Blocking.
+     */
+    fun transcribe(ctx: Context, wav: ByteArray, language: String?): String {
+        val key = Prefs(ctx).groqKey.trim()
+        if (key.isEmpty()) throw Gemini.GeminiException("No Groq key")
+        val boundary = "----island" + System.nanoTime()
+        val body = java.io.ByteArrayOutputStream()
+        fun field(name: String, value: String) {
+            body.write("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n".toByteArray())
+        }
+        field("model", "whisper-large-v3-turbo")
+        field("response_format", "json")
+        field("temperature", "0")
+        if (!language.isNullOrBlank()) field("language", language)
+        body.write("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"clip.wav\"\r\nContent-Type: audio/wav\r\n\r\n".toByteArray())
+        body.write(wav)
+        body.write("\r\n--$boundary--\r\n".toByteArray())
+        val conn = URL("$BASE/audio/transcriptions").openConnection() as HttpURLConnection
+        conn.connectTimeout = 5_000
+        conn.readTimeout = 8_000
+        conn.setRequestProperty("Authorization", "Bearer $key")
+        try {
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            conn.outputStream.use { it.write(body.toByteArray()) }
+            val code = conn.responseCode
+            val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) throw HttpError(code, text).friendly()
+            return JSONObject(text).optString("text").trim()
+        } catch (e: Gemini.GeminiException) {
+            throw e
+        } catch (_: java.io.IOException) {
+            throw Gemini.GeminiException("No connection to Groq")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     /** Checks a pasted key by listing its models. Blocking. Returns the model it picked. */
     fun test(ctx: Context): String {
         val key = Prefs(ctx).groqKey.trim()

@@ -31,28 +31,66 @@ object VoiceMatch {
     private const val MELS = 26
     private const val CEPS = 12
 
-    /** A trained voice: the recordings' fingerprints and how close a new sound must be to count. */
-    class Model(val templates: List<Array<FloatArray>>, val threshold: Float) {
+    /**
+     * A trained voice: the recordings' fingerprints, how close a new sound must be to count, how loud you
+     * were, and sounds it has since learned are *not* the name ([negatives], with [strict] tightening the
+     * bar a little after each false alarm).
+     */
+    class Model(
+        val templates: List<Array<FloatArray>>,
+        val threshold: Float,
+        val peakDb: Float = Float.NaN,
+        val negatives: MutableList<Array<FloatArray>> = ArrayList(),
+        var strict: Float = 0f,
+    ) {
         val meanFrames = templates.map { it.size }.average().toFloat()
+
+        /** Remembers a sound that woke it by mistake. */
+        fun learnFalseAlarm(f: Array<FloatArray>) {
+            negatives += f
+            while (negatives.size > MAX_NEGATIVES) negatives.removeAt(0)
+            strict = (strict + 0.04f).coerceAtMost(0.2f)
+        }
+
+        /** It woke for the right reason: ease back a touch. */
+        fun learnGoodWake() {
+            strict = (strict - 0.01f).coerceAtLeast(0f)
+        }
+
+        private fun arr(list: List<Array<FloatArray>>) =
+            JSONArray(list.map { t -> JSONArray(t.map { f -> JSONArray(f.map { it.toDouble() }) }) })
 
         fun toJson(): JSONObject = JSONObject()
             .put("threshold", threshold.toDouble())
-            .put(
-                "templates",
-                JSONArray(templates.map { t -> JSONArray(t.map { f -> JSONArray(f.map { it.toDouble() }) }) }),
-            )
+            .put("peakDb", if (peakDb.isNaN()) JSONObject.NULL else peakDb.toDouble())
+            .put("strict", strict.toDouble())
+            .put("templates", arr(templates))
+            .put("negatives", arr(negatives))
 
         companion object {
-            fun fromJson(o: JSONObject): Model? = try {
-                val ts = o.getJSONArray("templates")
-                val list = (0 until ts.length()).map { i ->
-                    val t = ts.getJSONArray(i)
-                    Array(t.length()) { j ->
-                        val f = t.getJSONArray(j)
-                        FloatArray(f.length()) { k -> f.getDouble(k).toFloat() }
-                    }
+            private const val MAX_NEGATIVES = 20
+
+            private fun read(ts: JSONArray?): List<Array<FloatArray>> = if (ts == null) emptyList() else (0 until ts.length()).map { i ->
+                val t = ts.getJSONArray(i)
+                Array(t.length()) { j ->
+                    val f = t.getJSONArray(j)
+                    FloatArray(f.length()) { k -> f.getDouble(k).toFloat() }
                 }
-                if (list.isEmpty()) null else Model(list, o.getDouble("threshold").toFloat())
+            }
+
+            fun fromJson(o: JSONObject): Model? = try {
+                val list = read(o.getJSONArray("templates"))
+                if (list.isEmpty()) {
+                    null
+                } else {
+                    Model(
+                        list,
+                        o.getDouble("threshold").toFloat(),
+                        if (o.isNull("peakDb") || !o.has("peakDb")) Float.NaN else o.getDouble("peakDb").toFloat(),
+                        read(o.optJSONArray("negatives")).toMutableList(),
+                        o.optDouble("strict", 0.0).toFloat(),
+                    )
+                }
             } catch (_: Exception) {
                 null
             }
@@ -258,21 +296,63 @@ object VoiceMatch {
         return best
     }
 
+    /** What [judge] made of a sound: whether it wakes, how far it was from the voice (vs the bar), and why. */
+    class Verdict(val wakes: Boolean, val score: Float, val bar: Float, val why: String, val features: Array<FloatArray>)
+
     /**
-     * How far a stretch of audio is from the trained voice. Speech that runs on past the name ("Emma, set a
-     * timer") is also tried cut down to about the name's length, so only the name is compared.
+     * Is this sound the name, said by you? It has to be about the name's length, not much quieter than you
+     * were when training (a distant TV), close to most of the recordings (not just one or two), and not like
+     * a sound that has fooled it before. [lenient]: a second check follows (Groq), so be a little more
+     * forgiving here; without one, a little stricter.
      */
-    fun score(model: Model, pcm: ShortArray): Float {
-        var best = score(model, features(pcm))
-        // Noise makes everything look a bit less alike, the right word included: allow for it.
-        val allowance = 1f + ((30f - snrDb(pcm)) / 50f).coerceIn(0f, 0.3f)
-        // Frames of audio for the name, plus the bit of quiet the segmenter keeps in front.
-        val nameSamples = ((model.meanFrames + 14) * HOP).toInt()
-        for (k in floatArrayOf(1.0f, 1.25f, 1.6f)) {
-            val len = (nameSamples * k).toInt()
-            if (len < pcm.size - HOP * 10) best = min(best, score(model, features(pcm.copyOf(len))))
+    fun judge(model: Model, pcm: ShortArray, sensitivity: Int = 1, lenient: Boolean = false): Verdict {
+        val feats = features(pcm)
+        val n = feats.size
+        if (n < model.meanFrames * 0.55f || n > model.meanFrames * 1.75f) return Verdict(false, Float.MAX_VALUE, model.threshold, "wrong length", feats)
+        if (!model.peakDb.isNaN() && peakDb(pcm) < model.peakDb - 20f) return Verdict(false, Float.MAX_VALUE, model.threshold, "too far away", feats)
+        val d = model.templates.map { dtw(it, feats, openEnd = false) }.sorted()
+        val score = if (d.size >= 2) (d[0] + d[1]) / 2 else d.first()
+        // Noise makes everything look a bit less alike, the right word included: allow for some of it.
+        val allowance = 1f + ((28f - snrDb(pcm)) / 60f).coerceIn(0f, if (lenient) 0.2f else 0.1f)
+        val sens = when (sensitivity) {
+            0 -> 0.88f
+            2 -> 1.12f
+            else -> 1f
         }
-        return best / allowance
+        val bar = model.threshold * sens * allowance * (1f - model.strict) * if (lenient) 1f else 0.94f
+        val votes = d.count { it < bar * 1.12f }
+        if (score >= bar) return Verdict(false, score, bar, "not close enough", feats)
+        if (votes < min(3, d.size)) return Verdict(false, score, bar, "only like one or two takes", feats)
+        val neg = model.negatives.minOfOrNull { dtw(it, feats, openEnd = false) }
+        if (neg != null && neg < score * 1.05f) return Verdict(false, score, bar, "like a sound that fooled it before", feats)
+        return Verdict(true, score, bar, "match", feats)
+    }
+
+    /** How far a sound is from the trained voice (lower is closer), for tests and the training screen. */
+    fun score(model: Model, pcm: ShortArray): Float = judge(model, pcm).score
+
+    /** 16-bit samples as little-endian bytes (for a WAV file). */
+    fun bytes(pcm: ShortArray): ByteArray {
+        val out = ByteArray(pcm.size * 2)
+        for (i in pcm.indices) {
+            val v = pcm[i].toInt()
+            out[i * 2] = (v and 0xFF).toByte()
+            out[i * 2 + 1] = (v shr 8 and 0xFF).toByte()
+        }
+        return out
+    }
+
+    /** The loudest moment, in dB. */
+    fun peakDb(pcm: ShortArray): Float {
+        var best = 0.0
+        var f = 0
+        while (f + HOP <= pcm.size) {
+            var s = 0.0
+            for (i in 0 until HOP) { val x = pcm[f + i].toDouble(); s += x * x }
+            best = max(best, s / HOP)
+            f += HOP
+        }
+        return (10 * log10(best + 1.0)).toFloat()
     }
 
     /** Roughly how far the speech stands above the background, in dB. */
@@ -289,12 +369,8 @@ object VoiceMatch {
     }
 
     /** Whether [pcm] is the name, at a [sensitivity] of 0 (strict), 1 (normal) or 2 (relaxed). */
-    fun wakes(model: Model, pcm: ShortArray, sensitivity: Int = 1): Boolean =
-        score(model, pcm) < model.threshold * when (sensitivity) {
-            0 -> 0.88f
-            2 -> 1.14f
-            else -> 1f
-        }
+    fun wakes(model: Model, pcm: ShortArray, sensitivity: Int = 1, lenient: Boolean = false): Boolean =
+        judge(model, pcm, sensitivity, lenient).wakes
 
     /** How far a sound is from the trained voice (lower is closer): the mean of its two best matches. */
     fun score(model: Model, seq: Array<FloatArray>): Float {
@@ -306,15 +382,16 @@ object VoiceMatch {
      * A model from a few recordings of the name. The bar is set from how much the recordings differ from
      * each other: a new sound has to be about as close to them as they are to one another.
      */
-    fun train(samples: List<Array<FloatArray>>): Model {
+    fun train(samples: List<Array<FloatArray>>, peaks: List<Float> = emptyList()): Model {
         val pair = ArrayList<Float>()
         for (i in samples.indices) for (j in samples.indices) if (i != j) pair += dtw(samples[i], samples[j], openEnd = false)
         val mean = if (pair.isEmpty()) 10f else pair.average().toFloat()
-        return Model(samples, mean * BAR)
+        return Model(samples, mean * BAR, if (peaks.isEmpty()) Float.NaN else peaks.average().toFloat())
     }
 
     /** 0..1: how sure, for the test screen (1 = spot on, 0.5 = right at the bar). */
-    fun confidence(model: Model, score: Float): Float = (1f / (1f + exp((score / model.threshold - 1f) * 8f)))
+    fun confidence(v: Verdict): Float =
+        if (v.score == Float.MAX_VALUE) 0f else (1f / (1f + exp((v.score / v.bar - 1f) * 8f)))
 }
 
 /**

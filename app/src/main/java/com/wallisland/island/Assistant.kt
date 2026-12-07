@@ -70,7 +70,12 @@ class Assistant(private val svc: IslandService) {
 
     private fun micAllowed() = svc.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    fun close() = reset(finished = true)
+    fun close() {
+        // Swiped away while it was still waiting for words: a wake word false alarm, probably.
+        val v = ui
+        if (v != null && v.live && v.heard.isBlank()) svc.wake.falseAlarm()
+        reset(finished = true)
+    }
 
     /**
      * Stops whatever is going on. [finished]: the island is done listening, so the invisible mic screen and
@@ -148,7 +153,12 @@ class Assistant(private val svc: IslandService) {
                 svc.micForeground(false)
                 svc.micDone()
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().ifBlank { heard }
-                if (text.isBlank()) missed(loud) else understand(text, id)
+                if (text.isBlank()) {
+                    missed(loud)
+                } else {
+                    svc.wake.confirmed()
+                    understand(text, id)
+                }
             }
             override fun onError(error: Int) {
                 if (id != session) return
@@ -200,6 +210,8 @@ class Assistant(private val svc: IslandService) {
     }
 
     private fun missed(loud: Boolean) {
+        // Opened by the wake word and then nobody spoke: most likely it woke by mistake.
+        if (!loud) svc.wake.falseAlarm()
         if (loud) {
             problem("DIDN'T CATCH THAT", "Tap to try again", retry = true)
         } else {

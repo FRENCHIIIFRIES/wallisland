@@ -181,7 +181,11 @@ island, is sent to that service to answer.
   opens in the island, listening. It runs its own small on-device matcher (MFCC voice fingerprints
   compared with dynamic time warping) rather than a speech service: no network, no cost, no clicking,
   and nothing is recorded or kept. The training screen has a test mode to see what it reacts to, and
-  *Wake sensitivity* trades misses for false wakes. It listens while the screen is on and the island is
+  *Wake sensitivity* trades misses for false wakes. A sound only counts if it's about the name's length,
+  not much quieter than you were when training (a distant TV), and close to most of your recordings.
+  With a Groq key, *Double-check with Groq* has Whisper confirm the half-second clip says the name before
+  anything opens (about a hundredth of a cent each). It learns from mistakes: a sound Whisper rejects,
+  or a wake where nobody then speaks, is remembered as "not the name" and it gets a little stricter. It listens while the screen is on and the island is
   showing, and pauses for calls, the camera or a recorder, and Battery Saver. Android shows its mic dot
   while it listens; Settings shows what it's doing and how close the last sound was to your voice.
 - **How it gets the mic.** Android only lets the app on screen use the microphone, so while the island

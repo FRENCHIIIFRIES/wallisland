@@ -29,6 +29,7 @@ import kotlin.math.sin
 class TrainActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private val samples = ArrayList<Array<FloatArray>>()
+    private val peaks = ArrayList<Float>()
     private var model: VoiceMatch.Model? = null
 
     @Volatile private var running = false
@@ -109,6 +110,7 @@ class TrainActivity : Activity() {
 
     private fun startOver() {
         samples.clear()
+        peaks.clear()
         model = null
         progress.count = 0
         doneButton.visibility = View.GONE
@@ -127,14 +129,15 @@ class TrainActivity : Activity() {
     private fun heard(pcm: ShortArray) {
         val m = model
         if (m != null) {
-            val wakes = VoiceMatch.wakes(m, pcm, Prefs(this).wakeSensitivity)
-            val sure = (VoiceMatch.confidence(m, VoiceMatch.score(m, pcm)) * 100).toInt()
+            val v = VoiceMatch.judge(m, pcm, Prefs(this).wakeSensitivity)
+            val wakes = v.wakes
+            val sure = (VoiceMatch.confidence(v) * 100).toInt()
             main.post {
                 status.setTextColor(if (wakes) Look.WHITE else Look.GREY)
                 status.text = if (wakes) {
                     "✓ That's you saying “$name” ($sure%). The island would wake.\n\nTry other words too: they shouldn't."
                 } else {
-                    "✗ Not the name ($sure%). Nothing would happen.\n\nSay “$name” again, or tap Start over to re-record."
+                    "✗ Not the name: ${v.why} ($sure%). Nothing would happen.\n\nSay “$name” again, or tap Start over to re-record."
                 }
                 if (wakes) Haptics.tick(this)
             }
@@ -155,6 +158,7 @@ class TrainActivity : Activity() {
                 return@post
             }
             samples += feats
+            peaks += VoiceMatch.peakDb(pcm)
             progress.count = samples.size
             Haptics.tick(this)
             if (samples.size < TAKES) {
@@ -162,7 +166,7 @@ class TrainActivity : Activity() {
                 status.text = "Got it. Again: ${samples.size + 1} of $TAKES."
                 return@post
             }
-            val trained = VoiceMatch.train(samples.toList())
+            val trained = VoiceMatch.train(samples.toList(), peaks.toList())
             model = trained
             WakeWord.saveModel(this, trained)
             title.text = "Trained"
