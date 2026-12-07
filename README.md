@@ -176,13 +176,14 @@ island, is sent to that service to answer.
   music ducking under it. With a Groq key it uses Groq's natural Orpheus voices (Hannah, Diana, Autumn,
   Austin, Daniel or Troy; English; about $22 per million characters, a fraction of a cent per answer),
   else the phone's best installed text-to-speech voice. *Speak answers* turns it off.
-- **Wake word.** Turn on *Wake word* and say "Emma" (or whatever you rename it to): the island wakes
-  and listens. "Emma, set a timer for 5 minutes" works in one breath. Android only gives true always-on
-  hotwords to the phone's own assistant, so this listens with the phone's speech recognition (on the
-  phone itself where supported) while the screen is on and the island is showing; it pauses with the
-  screen off, during calls, in Battery Saver and while the camera or a recorder is in use. It costs some
-  battery, and Android shows its mic dot while it listens. Settings → *Assistant's name* shows what it
-  last heard, which helps if it isn't catching the name.
+- **Wake word, in your voice.** Settings → *Train “Emma” to your voice*: say the name five times and the
+  island learns how *you* say it (rename it under *Assistant's name*). Then say "Emma" and the assistant
+  opens in the island, listening. It runs its own small on-device matcher (MFCC voice fingerprints
+  compared with dynamic time warping) rather than a speech service: no network, no cost, no clicking,
+  and nothing is recorded or kept. The training screen has a test mode to see what it reacts to, and
+  *Wake sensitivity* trades misses for false wakes. It listens while the screen is on and the island is
+  showing, and pauses for calls, the camera or a recorder, and Battery Saver. Android shows its mic dot
+  while it listens; Settings shows what it's doing and how close the last sound was to your voice.
 - **How it gets the mic.** Android only lets the app on screen use the microphone, so while the island
   listens an invisible one-pixel screen sits on top (taps go straight through it), and the island's
   service runs as a microphone service for the wake word. Timers, the stopwatch, torch, volume, brightness, ringer

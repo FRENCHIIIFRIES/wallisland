@@ -89,6 +89,11 @@
             android:windowSoftInputMode="stateAlwaysVisible|adjustResize" />
 
         <activity
+            android:name=".TrainActivity"
+            android:exported="false"
+            android:label="Train your voice" />
+
+        <activity
             android:name=".MicActivity"
             android:exported="false"
             android:excludeFromRecents="true"

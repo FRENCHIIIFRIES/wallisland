@@ -94,6 +94,11 @@ class Prefs(context: Context) {
         get() = sp.getString("phone_voice", "") ?: ""
         set(v) = sp.edit().putString("phone_voice", v).apply()
 
+    /** How readily the trained wake word fires: 0 strict, 1 normal, 2 relaxed. */
+    var wakeSensitivity: Int
+        get() = sp.getInt("wake_sensitivity", 1)
+        set(v) = sp.edit().putInt("wake_sensitivity", v).apply()
+
     /** Say the assistant's name to wake it (while the screen is on). */
     var wakeWord by bool("wake_word", false)
     var wakeName: String

@@ -98,25 +98,6 @@ class Assistant(private val svc: IslandService) {
 
     // ---- Talking -----------------------------------------------------------------------------------------
 
-    /** The wake word was heard: show the island listening while the rest of the sentence comes in. */
-    fun wakeStart() {
-        reset(finished = false)
-        svc.micForeground(true)
-        Haptics.tick(svc)
-        show(VoiceUi("LISTENING", live = true, text = "Yes?", wave = VoiceUi.Wave.LISTEN, onTap = { close() }))
-    }
-
-    fun wakePartial(text: String) {
-        val v = ui ?: return
-        if (text.isNotBlank()) show(v.copy(heard = text.replaceFirstChar { it.uppercase() }, text = ""))
-    }
-
-    /** What followed the wake word: do it, or with nothing, listen for it. */
-    fun wakeCommand(text: String) {
-        svc.voiceLevel(0f)
-        if (text.isBlank()) svc.talk(song = false) else understand(text, session)
-    }
-
     private var busyRetries = 0
 
     fun talk() {

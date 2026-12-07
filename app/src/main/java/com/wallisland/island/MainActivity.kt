@@ -1043,23 +1043,47 @@ class MainActivity : Activity() {
         card.addView(divider())
         card.addView(toggleRow(
             "Wake word",
-            "Say “${prefs.wakeName}” to wake the island while the screen is on (“${prefs.wakeName}, set a timer for 5 minutes”). " +
-                "Uses some battery, and Android shows its mic dot while it listens",
+            "Say “${prefs.wakeName}” and the assistant opens in the island, listening. Learns your voice first. " +
+                "Works while the screen is on; Android shows its mic dot while it listens",
             prefs.wakeWord,
         ) {
             prefs.wakeWord = it
-            if (it && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_WAKE_MIC)
-            } else if (it) {
-                IslandService.current?.let { s -> s.micForeground(true); s.wake.update() }
-            } else {
-                IslandService.current?.micForeground(false)
+            when {
+                !it -> IslandService.current?.micForeground(false)
+                // Not trained yet: that comes first.
+                !WakeWord.trained(this) -> TrainActivity.open(this)
+                checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED ->
+                    requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_WAKE_MIC)
+                else -> IslandService.current?.let { s -> s.micForeground(true); s.wake.update() }
             }
         })
         card.addView(divider())
-        card.addView(linkRow("Assistant's name", prefs.wakeName + " · what you say to wake it\n" + (IslandService.current?.wake?.log ?: "")) {
+        card.addView(linkRow(
+            "Train “${prefs.wakeName}” to your voice",
+            (if (WakeWord.trained(this)) "Trained · tap to record again" else "Say the name five times so it knows how you say it") +
+                "\n" + (IslandService.current?.wake?.log ?: ""),
+        ) { TrainActivity.open(this) })
+        card.addView(divider())
+        val sensitivityNames = listOf("Strict (fewer false wakes)", "Normal", "Relaxed (wakes more easily)")
+        lateinit var sensitivityRow: View
+        sensitivityRow = linkRow("Wake sensitivity", sensitivityNames[prefs.wakeSensitivity.coerceIn(0, 2)] + " · tap to change") {
+            prefs.wakeSensitivity = (prefs.wakeSensitivity + 1) % 3
+            ((sensitivityRow as? LinearLayout)?.getChildAt(0) as? LinearLayout)?.let {
+                (it.getChildAt(1) as? TextView)?.text = sensitivityNames[prefs.wakeSensitivity] + " · tap to change"
+            }
+            IslandService.current?.wake?.reload()
+        }
+        card.addView(sensitivityRow)
+        card.addView(divider())
+        card.addView(linkRow("Assistant's name", prefs.wakeName + " · what you say to wake it") {
             editText("Assistant's name", "Emma", prefs.wakeName) {
-                if (it.isNotBlank()) prefs.wakeName = it
+                if (it.isNotBlank() && it != prefs.wakeName) {
+                    prefs.wakeName = it
+                    // A new name needs new recordings.
+                    WakeWord.forget(this)
+                    IslandService.current?.wake?.reload()
+                    TrainActivity.open(this)
+                }
                 recreate()
             }
         })
