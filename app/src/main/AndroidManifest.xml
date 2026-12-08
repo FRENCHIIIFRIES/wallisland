@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- "Wake me up at 7": sets an alarm in the clock app. -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
@@ -43,6 +45,9 @@
 
     <!-- So app names and icons of launcher apps can be shown next to their notifications. -->
     <queries>
+        <!-- "Play …" by voice: is Spotify or YouTube Music installed? -->
+        <package android:name="com.spotify.music" />
+        <package android:name="com.google.android.apps.youtube.music" />
         <!-- The phone's text-to-speech engine, for the island's voice. -->
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
@@ -89,9 +94,9 @@
             android:windowSoftInputMode="stateAlwaysVisible|adjustResize" />
 
         <activity
-            android:name=".TrainActivity"
+            android:name=".WakeTestActivity"
             android:exported="false"
-            android:label="Train your voice" />
+            android:label="Test the wake word" />
 
         <activity
             android:name=".MicActivity"

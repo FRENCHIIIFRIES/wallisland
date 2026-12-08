@@ -176,18 +176,28 @@ island, is sent to that service to answer.
   music ducking under it. With a Groq key it uses Groq's natural Orpheus voices (Hannah, Diana, Autumn,
   Austin, Daniel or Troy; English; about $22 per million characters, a fraction of a cent per answer),
   else the phone's best installed text-to-speech voice. *Speak answers* turns it off.
-- **Wake word, in your voice.** Settings → *Train “Emma” to your voice*: say the name five times and the
-  island learns how *you* say it (rename it under *Assistant's name*). Then say "Emma" and the assistant
-  opens in the island, listening. It runs its own small on-device matcher (MFCC voice fingerprints
-  compared with dynamic time warping) rather than a speech service: no network, no cost, no clicking,
-  and nothing is recorded or kept. The training screen has a test mode to see what it reacts to, and
-  *Wake sensitivity* trades misses for false wakes. A sound only counts if it's about the name's length,
-  not much quieter than you were when training (a distant TV), and close to most of your recordings.
-  With a Groq key, *Double-check with Groq* has Whisper confirm the half-second clip says the name before
-  anything opens (about a hundredth of a cent each). It learns from mistakes: a sound Whisper rejects,
-  or a wake where nobody then speaks, is remembered as "not the name" and it gets a little stricter. It listens while the screen is on and the island is
-  showing, and pauses for calls, the camera or a recorder, and Battery Saver. Android shows its mic dot
-  while it listens; Settings shows what it's doing and how close the last sound was to your voice.
+- **Wake word.** Turn on *Wake word* and say "Emma" (rename it under *Assistant's name*): the island opens
+  the assistant. Say it all in one go ("Emma, what's the weather in Paris") and it goes straight to the
+  answer. It listens with [Vosk](https://alphacephei.com/vosk/), a speech recogniser that runs on the
+  phone (a 40 MB English model downloaded the first time), told to listen for nothing but the name, so a
+  fan, music or the TV don't set it off; the name has to start what you say. With a Groq key, *Double-check
+  with Groq* has Whisper confirm the moment (and write down the rest of the sentence) before anything
+  opens. *Test the wake word* shows live what it heard and whether it would wake. It listens while the
+  screen is on and the island is showing, and pauses for calls, the camera or a recorder, and Battery
+  Saver. Android shows its mic dot while it listens.
+- **It understands your accent.** With a Groq key, what you say is recorded by the island and written
+  down by Whisper instead of the phone's recogniser, primed with your words: the assistant's name, your
+  apps, your contacts and the phrases you've said to it before (it remembers the last 20 it acted on).
+  App names are also matched by sound, so "open cloud" opens Claude.
+- **It searches the web.** Questions that need current or looked-up information (news, scores, prices,
+  opening hours, people) are searched (Groq's browser search, or Google Search with Gemini) and answered
+  out loud in a couple of sentences, with *Source* and *More* buttons.
+- **It follows the conversation.** After an answer it listens once more, so "and tomorrow?" works without
+  the wake word, and it remembers the last few exchanges for three minutes.
+- **More things to ask.** "Wake me up at 7", "navigate to the airport", "play Blinding Lights" (Spotify or
+  YouTube Music), "text mum I'm running late", "read my messages", "what did Lucía say", "reply to Lucía
+  saying on my way", "what's my next event", "what time is it", "how much battery", "turn on Wi-Fi",
+  Bluetooth, plus the earlier timers, torch, volume, brightness, notes, apps, calls and weather.
 - **How it gets the mic.** Android only lets the app on screen use the microphone, so while the island
   listens an invisible one-pixel screen sits on top (taps go straight through it), and the island's
   service runs as a microphone service for the wake word. Timers, the stopwatch, torch, volume, brightness, ringer

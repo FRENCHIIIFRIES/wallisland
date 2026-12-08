@@ -133,7 +133,7 @@ object Groq {
      * What's said in a short [wav] clip, by Whisper (Groq's speech-to-text: about $0.04 an hour of audio,
      * billed at 10 seconds minimum, so about a hundredth of a cent per clip). Blocking.
      */
-    fun transcribe(ctx: Context, wav: ByteArray, language: String?): String {
+    fun transcribe(ctx: Context, wav: ByteArray, language: String?, prompt: String? = null): String {
         val key = Prefs(ctx).groqKey.trim()
         if (key.isEmpty()) throw Gemini.GeminiException("No Groq key")
         val boundary = "----island" + System.nanoTime()
@@ -145,6 +145,8 @@ object Groq {
         field("response_format", "json")
         field("temperature", "0")
         if (!language.isNullOrBlank()) field("language", language)
+        // Words to expect (names, apps, things said before): Whisper spells them right more often.
+        if (!prompt.isNullOrBlank()) field("prompt", prompt)
         body.write("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"clip.wav\"\r\nContent-Type: audio/wav\r\n\r\n".toByteArray())
         body.write(wav)
         body.write("\r\n--$boundary--\r\n".toByteArray())
@@ -168,6 +170,41 @@ object Groq {
         } finally {
             conn.disconnect()
         }
+    }
+
+    /**
+     * A web-searched answer: GPT-OSS with Groq's built-in browser search. Returns the model's text and the
+     * pages it looked at. Blocking.
+     */
+    fun search(ctx: Context, system: String, user: String): Pair<String, List<String>> {
+        val key = Prefs(ctx).groqKey.trim()
+        if (key.isEmpty()) throw Gemini.GeminiException("No Groq key")
+        // Browser search only works with the GPT-OSS models.
+        val model = if (Prefs(ctx).aiSmart) "openai/gpt-oss-120b" else "openai/gpt-oss-20b"
+        val body = JSONObject()
+            .put("model", model)
+            .put(
+                "messages",
+                JSONArray()
+                    .put(JSONObject().put("role", "system").put("content", system))
+                    .put(JSONObject().put("role", "user").put("content", user)),
+            )
+            .put("temperature", 0.6)
+            .put("max_completion_tokens", 2048)
+            .put("reasoning_effort", "low")
+            .put("tool_choice", "required")
+            .put("tools", JSONArray().put(JSONObject().put("type", "browser_search")))
+        val response = try {
+            post("$BASE/chat/completions", key, body)
+        } catch (e: HttpError) {
+            throw e.friendly()
+        }
+        val message = response.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+            ?: throw Gemini.GeminiException("No answer from Groq")
+        val text = message.optString("content")
+        if (text.isBlank()) throw Gemini.GeminiException("Empty answer from Groq")
+        log = "Searched with $model"
+        return text to Web.urls(message.opt("executed_tools"), text)
     }
 
     /** Checks a pasted key by listing its models. Blocking. Returns the model it picked. */

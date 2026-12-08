@@ -96,6 +96,33 @@ object Gemini {
         return JSONObject(text)
     }
 
+    /** A web-searched answer with Google Search grounding: the text and the pages it used. Blocking. */
+    fun search(ctx: Context, system: String, user: String): Pair<String, List<String>> {
+        val key = Prefs(ctx).geminiKey.trim()
+        if (key.isEmpty()) throw GeminiException("No Google AI key")
+        val model = model(ctx, key)
+        val body = JSONObject()
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
+            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", user)))))
+            .put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+        val response = try {
+            post("$BASE/models/$model:generateContent", key, body)
+        } catch (e: HttpError) {
+            throw e.toGemini()
+        }
+        val candidate = response.optJSONArray("candidates")?.optJSONObject(0) ?: throw GeminiException("No answer")
+        val text = buildString {
+            val ps = candidate.optJSONObject("content")?.optJSONArray("parts") ?: JSONArray()
+            for (i in 0 until ps.length()) {
+                val p = ps.optJSONObject(i) ?: continue
+                if (!p.optBoolean("thought")) append(p.optString("text"))
+            }
+        }
+        if (text.isBlank()) throw GeminiException("Empty answer")
+        log = "Searched with $model"
+        return text to Web.urls(candidate.optJSONObject("groundingMetadata"), "")
+    }
+
     /** Checks a pasted key by listing the models it can use. Blocking. Returns the model it picked. */
     fun test(ctx: Context): String {
         val key = Prefs(ctx).geminiKey.trim()

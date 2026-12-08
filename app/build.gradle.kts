@@ -16,6 +16,8 @@ android {
         val build = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
         versionCode = build
         versionName = "1.$build"
+        // The wake word's speech engine (Vosk) is native code; only 64-bit ARM phones need it.
+        ndk { abiFilters += listOf("arm64-v8a") }
     }
 
     signingConfigs {
@@ -54,4 +56,9 @@ android {
         abortOnError = true
         warningsAsErrors = false
     }
+}
+
+dependencies {
+    // Offline speech recognition for the wake word: listens for just the assistant's name.
+    implementation("com.alphacephei:vosk-android:0.3.75")
 }

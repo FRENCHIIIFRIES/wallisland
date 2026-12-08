@@ -275,6 +275,14 @@ class VoiceActivity : Activity() {
                 songMode = true
                 listenForSong()
             }
+            is Commands.Outcome.Web -> {
+                // The card just opens the search; the island answers it out loud.
+                try {
+                    startActivity(Intent(Intent.ACTION_WEB_SEARCH).putExtra(android.app.SearchManager.QUERY, o.query))
+                } catch (_: Exception) {
+                }
+                finish()
+            }
             is Commands.Outcome.NeedContacts -> {
                 pendingCall = o.name
                 status.text = "Allow contacts to call people by name"

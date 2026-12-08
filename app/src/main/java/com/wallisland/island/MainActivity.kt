@@ -1043,31 +1043,30 @@ class MainActivity : Activity() {
         card.addView(divider())
         card.addView(toggleRow(
             "Wake word",
-            "Say “${prefs.wakeName}” and the assistant opens in the island, listening. Learns your voice first. " +
-                "Works while the screen is on; Android shows its mic dot while it listens",
+            "Say “${prefs.wakeName}” and the assistant opens in the island; or say it all at once (“${prefs.wakeName}, " +
+                "what's the weather in Paris”). Listens on the phone while the screen is on (downloads a 40 MB speech " +
+                "model the first time). Android shows its mic dot while it listens",
             prefs.wakeWord,
         ) {
             prefs.wakeWord = it
             when {
                 !it -> IslandService.current?.micForeground(false)
-                // Not trained yet: that comes first.
-                !WakeWord.trained(this) -> TrainActivity.open(this)
                 checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED ->
                     requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_WAKE_MIC)
                 else -> IslandService.current?.let { s -> s.micForeground(true); s.wake.update() }
             }
+            if (it && !VoskModel.ready(this)) toast("Downloading the speech model (40 MB)…")
         })
         card.addView(divider())
         card.addView(linkRow(
-            "Train “${prefs.wakeName}” to your voice",
-            (if (WakeWord.trained(this)) "Trained · tap to record again" else "Say the name five times so it knows how you say it") +
-                "\n" + (IslandService.current?.wake?.log ?: ""),
-        ) { TrainActivity.open(this) })
+            "Test the wake word",
+            "See what it hears, live\n" + (IslandService.current?.wake?.log ?: ""),
+        ) { WakeTestActivity.open(this) })
         card.addView(divider())
         card.addView(toggleRow(
             "Double-check with Groq",
-            "When it thinks it heard “${prefs.wakeName}”, Groq's Whisper checks that half-second first (about a hundredth " +
-                "of a cent each). Stops it waking by mistake. Needs the Groq key",
+            "When it thinks it heard “${prefs.wakeName}”, Groq's Whisper checks that moment first (and writes down " +
+                "the rest of the sentence). About a hundredth of a cent each. Needs the Groq key",
             prefs.wakeVerify,
         ) {
             prefs.wakeVerify = it
@@ -1089,14 +1088,36 @@ class MainActivity : Activity() {
             editText("Assistant's name", "Emma", prefs.wakeName) {
                 if (it.isNotBlank() && it != prefs.wakeName) {
                     prefs.wakeName = it
-                    // A new name needs new recordings.
-                    WakeWord.forget(this)
+                    if (VoskModel.ready(this) && !VoskModel.knows(this, it)) {
+                        toast("“$it” isn't a word the listener knows. Pick a more common name")
+                    }
                     IslandService.current?.wake?.reload()
-                    TrainActivity.open(this)
                 }
                 recreate()
             }
         })
+        card.addView(divider())
+        card.addView(toggleRow(
+            "Understand me with Groq Whisper",
+            "With a Groq key, what you say is written down by Whisper instead of the phone's recogniser: much better " +
+                "with accents, and it learns your words (your apps, contacts and things you've said). About a hundredth of a cent each",
+            prefs.whisperListen,
+        ) { prefs.whisperListen = it })
+        card.addView(divider())
+        lateinit var learnedRow: View
+        learnedRow = linkRow("What it has learned", "${Vocab.learnedCount(this)} of your phrases · tap to forget them") {
+            Vocab.forget(this)
+            ((learnedRow as? LinearLayout)?.getChildAt(0) as? LinearLayout)?.let {
+                (it.getChildAt(1) as? TextView)?.text = "0 of your phrases · it'll learn again as you talk to it"
+            }
+        }
+        card.addView(learnedRow)
+        card.addView(divider())
+        card.addView(toggleRow(
+            "Keep listening after answers",
+            "After it answers, it listens once more so you can ask a follow-up (“and tomorrow?”) without the wake word",
+            prefs.followUp,
+        ) { prefs.followUp = it })
         card.addView(divider())
         card.addView(toggleRow(
             "Assistant in the island",

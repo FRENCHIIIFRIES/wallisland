@@ -94,6 +94,17 @@ class Prefs(context: Context) {
         get() = sp.getString("phone_voice", "") ?: ""
         set(v) = sp.edit().putString("phone_voice", v).apply()
 
+    /** Understand what's said with Groq's Whisper (better with accents) instead of the phone's recogniser. */
+    var whisperListen by bool("whisper_listen", true)
+
+    /** Things you've said to the assistant that it understood, newest first: primes Whisper with your words. */
+    var heardPhrases: String
+        get() = sp.getString("heard_phrases", "") ?: ""
+        set(v) = sp.edit().putString("heard_phrases", v).apply()
+
+    /** After answering, listen once more for a follow-up ("and tomorrow?") without the wake word. */
+    var followUp by bool("follow_up", true)
+
     /** With a Groq key: confirm each wake with Whisper before opening, which stops false wakes. */
     var wakeVerify by bool("wake_verify", true)
 

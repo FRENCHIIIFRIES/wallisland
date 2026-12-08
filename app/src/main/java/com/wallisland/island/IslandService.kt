@@ -312,9 +312,16 @@ class IslandService : Service(), IslandHub.Listener, IslandView.Host,
         main.postDelayed({ wake.update() }, 700)
     }
 
-    /** The wake word heard its name: open the assistant in the island, listening. */
-    fun wakeHeard() {
-        talk(song = false)
+    /**
+     * The wake word heard its name: open the assistant in the island, listening; or, when [command] was said
+     * in the same breath ("Emma, what's the weather"), go straight to it.
+     */
+    fun wakeHeard(command: String = "") {
+        if (command.isBlank() || island?.canShowVoice() != true) {
+            talk(song = false)
+            return
+        }
+        assistant.command(command)
     }
 
     fun showVoice(v: VoiceUi?) {

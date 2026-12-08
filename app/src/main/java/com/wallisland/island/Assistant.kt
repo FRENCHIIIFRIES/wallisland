@@ -13,6 +13,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import java.io.ByteArrayOutputStream
+import kotlin.math.log10
 import kotlin.math.sqrt
 
 /** What the island shows while you talk to it, or while it listens for a song. */
@@ -105,16 +106,67 @@ class Assistant(private val svc: IslandService) {
 
     private var busyRetries = 0
 
+    // ---- Conversation ------------------------------------------------------------------------------------
+
+    /** The last few exchanges, so "and tomorrow?" makes sense. Forgotten after a few quiet minutes. */
+    private val turns = ArrayList<Pair<String, String>>()
+    private var lastTurnAt = 0L
+
+    /** Listening again right after an answer: no hint, and silence just closes it. */
+    private var followUp = false
+
+    private fun remember(said: String, answer: String) {
+        // Understood and acted on: one more of your phrases for Whisper to expect.
+        Vocab.learn(svc, said)
+        if (System.currentTimeMillis() - lastTurnAt > MEMORY_MS) turns.clear()
+        turns += said to answer
+        while (turns.size > 4) turns.removeAt(0)
+        lastTurnAt = System.currentTimeMillis()
+    }
+
+    private fun earlier(): String {
+        if (System.currentTimeMillis() - lastTurnAt > MEMORY_MS) turns.clear()
+        return turns.joinToString("\n") { "You: ${it.first}\nAssistant: ${it.second}" }
+    }
+
+    /** Something said in the same breath as the wake word: do it, no listening needed. */
+    fun command(text: String) {
+        reset(finished = false)
+        val id = ++session
+        followUp = false
+        understand(text, id)
+    }
+
+    /** After an answer, listen for a follow-up without the wake word (if that's switched on). */
+    private fun listenForFollowUp(id: Int) {
+        if (id != session || !Prefs(svc).followUp) return
+        followUp = true
+        svc.talk(song = false)
+    }
+
     fun talk() {
         // The permission prompt needs a screen, so the very first time goes through the card.
         if (!micAllowed()) return useCard(song = false)
         if (!SpeechRecognizer.isRecognitionAvailable(svc)) {
             return problem("CAN'T LISTEN", "This phone has no speech recognition. Install or update the Google app.")
         }
+        val isFollowUp = followUp
+        followUp = false
         reset(finished = false)
         val id = ++session
         svc.micForeground(true)
-        show(VoiceUi("LISTENING", live = true, text = HINT, wave = VoiceUi.Wave.LISTEN, onTap = { recognizer?.stopListening() }))
+        show(VoiceUi(
+            "LISTENING", live = true, text = if (isFollowUp) "Anything else?" else HINT, wave = VoiceUi.Wave.LISTEN,
+            onTap = { stopEarly = true; recognizer?.stopListening() },
+        ))
+        quietFollowUp = isFollowUp
+        // With a Groq key, record it here and let Whisper write it down: much better with accents, and primed
+        // with your own words (see Vocab).
+        val prefs = Prefs(svc)
+        if (prefs.whisperListen && prefs.groqKey.isNotBlank()) {
+            listenWhisper(id)
+            return
+        }
         val r = try {
             SpeechRecognizer.createSpeechRecognizer(svc)
         } catch (_: Exception) {
@@ -209,7 +261,167 @@ class Assistant(private val svc: IslandService) {
         recognizer = null
     }
 
+    /** This listen was a follow-up: if nothing is said, just close. */
+    private var quietFollowUp = false
+
+    // ---- Listening with Whisper ---------------------------------------------------------------------------
+
+    /** Tapped while listening: stop and use what's been said so far. */
+    @Volatile private var stopEarly = false
+
+    private fun listenWhisper(id: Int) {
+        stopEarly = false
+        val followUp = quietFollowUp
+        Thread {
+            val pcm = try {
+                recordUtterance(id, if (followUp) 5_000 else 7_000)
+            } catch (_: Exception) {
+                null
+            }
+            main.post {
+                if (id != session) return@post
+                svc.micForeground(false)
+                svc.micDone()
+                svc.voiceLevel(0f)
+                when {
+                    pcm == null -> problem(
+                        "CAN'T LISTEN", "The phone wouldn't give the island the microphone", retry = true,
+                        buttons = listOf(VoiceUi.Button("Use card", false) { useCard(song = false) }),
+                    )
+                    pcm.isEmpty() -> missed(loud = false)
+                    else -> transcribe(pcm, id)
+                }
+            }
+        }.apply { name = "listen"; start() }
+    }
+
+    /**
+     * Records until you stop talking: waits for speech (giving up after [waitMs]), then ends after a short
+     * pause. Returns the speech (with a moment either side), empty if nobody spoke, null if the mic is muted.
+     */
+    @android.annotation.SuppressLint("MissingPermission") // Checked in talk().
+    private fun recordUtterance(id: Int, waitMs: Int): ShortArray? {
+        val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val rec = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, RATE))
+        if (rec.state != AudioRecord.STATE_INITIALIZED) {
+            rec.release()
+            return null
+        }
+        val frame = ShortArray(FRAME)
+        val all = ArrayList<ShortArray>()
+        var floor = Float.NaN
+        var loudRun = 0
+        var quietRun = 0
+        var startedAt = -1
+        var endAt = -1
+        var anySound = false
+        rec.startRecording()
+        try {
+            while (id == session) {
+                var got = 0
+                while (got < FRAME) {
+                    val n = rec.read(frame, got, FRAME - got)
+                    if (n <= 0) break
+                    got += n
+                }
+                if (got < FRAME) continue
+                all += frame.copyOf()
+                var sum = 0.0
+                for (x in frame) {
+                    if (x.toInt() != 0) anySound = true
+                    sum += x * x.toDouble()
+                }
+                val e = (10 * log10(sum / FRAME + 1.0)).toFloat()
+                // The room's own level (a fan, traffic) is the baseline: speech has to stand well above it.
+                floor = when {
+                    floor.isNaN() -> e
+                    e < floor -> e
+                    startedAt < 0 -> floor + 0.02f
+                    else -> floor
+                }
+                val i = all.size - 1
+                if (i % 3 == 0) {
+                    val level = ((e - floor) / 30f).coerceIn(0f, 1f)
+                    main.post { if (id == session) svc.voiceLevel(level) }
+                }
+                if (startedAt < 0) {
+                    loudRun = if (e > floor + 12f) loudRun + 1 else 0
+                    if (loudRun >= 4) startedAt = i - 3
+                    if (!anySound && i * FRAME > RATE * 3 / 2) return null
+                    if (stopEarly || i * FRAME > RATE.toLong() * waitMs / 1000) return ShortArray(0)
+                } else {
+                    quietRun = if (e < floor + 7f) quietRun + 1 else 0
+                    if (quietRun >= END_QUIET_FRAMES || stopEarly || i * FRAME > RATE * MAX_TALK_S) {
+                        endAt = i
+                        break
+                    }
+                }
+            }
+        } finally {
+            try {
+                rec.stop()
+            } catch (_: Exception) {
+            }
+            rec.release()
+        }
+        if (startedAt < 0 || endAt < 0) return ShortArray(0)
+        val from = (startedAt - 15).coerceAtLeast(0)
+        val to = (endAt - END_QUIET_FRAMES + 10).coerceIn(from + 1, all.size)
+        val out = ShortArray((to - from) * FRAME)
+        for (k in from until to) System.arraycopy(all[k], 0, out, (k - from) * FRAME, FRAME)
+        return out
+    }
+
+    private fun transcribe(pcm: ShortArray, id: Int) {
+        show(VoiceUi("LISTENING", live = false, text = "✦ Understanding…", wave = VoiceUi.Wave.THINK, right = "WHISPER"))
+        Thread {
+            var error: String? = null
+            val text = try {
+                Groq.transcribe(
+                    svc, SongId.wav(bytes(pcm), RATE),
+                    java.util.Locale.getDefault().language.takeIf { it.length == 2 },
+                    Vocab.prompt(svc),
+                )
+            } catch (e: Exception) {
+                error = e.message
+                null
+            }
+            main.post {
+                if (id != session) return@post
+                when {
+                    text == null -> problem("CAN'T UNDERSTAND", error ?: "Couldn't reach Groq", retry = true)
+                    text.isBlank() || hallucination(text) -> missed(loud = true)
+                    else -> {
+                        svc.wake.confirmed()
+                        understand(text.trim(), id)
+                    }
+                }
+            }
+        }.start()
+    }
+
+    /** What Whisper writes for noise or nothing at all. */
+    private fun hallucination(t: String): Boolean {
+        val s = t.lowercase().trim().trim('.', '!', ' ')
+        return s in setOf("thank you", "thanks", "thanks for watching", "thank you for watching", "you", "bye", "okay", "uh", "um", "hmm")
+    }
+
+    private fun bytes(pcm: ShortArray): ByteArray {
+        val out = ByteArray(pcm.size * 2)
+        for (i in pcm.indices) {
+            val v = pcm[i].toInt()
+            out[i * 2] = (v and 0xFF).toByte()
+            out[i * 2 + 1] = (v shr 8 and 0xFF).toByte()
+        }
+        return out
+    }
+
     private fun missed(loud: Boolean) {
+        if (quietFollowUp) {
+            quietFollowUp = false
+            close()
+            return
+        }
         // Opened by the wake word and then nobody spoke: most likely it woke by mistake.
         if (!loud) svc.wake.falseAlarm()
         if (loud) {
@@ -238,9 +450,10 @@ class Assistant(private val svc: IslandService) {
         if (!Llm.hasKey(svc)) return outcome(Commands.run(svc, Commands.Action(Commands.Action.Kind.SEARCH, text = raw)), said)
         val name = Llm.name(svc)
         show(VoiceUi("THINKING", live = false, heard = said, text = "✦ Asking $name…", wave = VoiceUi.Wave.THINK, right = name.uppercase()))
+        val context = earlier()
         Thread {
             val a = try {
-                Commands.askAi(svc, raw)
+                Commands.askAi(svc, raw, context)
             } catch (e: Exception) {
                 main.post { if (id == session) problem(name.uppercase(), e.message ?: "No answer", heard = said) }
                 return@Thread
@@ -256,14 +469,16 @@ class Assistant(private val svc: IslandService) {
      * Shows [ui] and reads [say] aloud (with a speaking wave while it does), then keeps the card up for
      * [after] ms. Without speech, the card simply stays for [silentMs].
      */
-    private fun showAndSay(ui: VoiceUi, say: String, after: Long, silentMs: Long) {
+    private fun showAndSay(ui: VoiceUi, say: String, after: Long, silentMs: Long, thenListen: Boolean = false) {
         main.removeCallbacks(closer)
+        val id = session
         if (!Speaker.enabled(svc) || say.isBlank()) {
             show(ui)
             closeIn(silentMs)
+            // Without speech there's nothing to wait for: give a moment to read, then listen.
+            if (thenListen) main.postDelayed({ listenForFollowUp(id) }, 2_500)
             return
         }
-        val id = session
         show(ui.copy(wave = VoiceUi.Wave.SPEAK))
         // Never stay up forever if the speech engine goes quiet without saying so.
         closeIn(SPEAK_MAX_MS)
@@ -271,6 +486,59 @@ class Assistant(private val svc: IslandService) {
             if (id != session) return@speak
             this.ui?.let { show(it.copy(wave = VoiceUi.Wave.OFF)) }
             closeIn(after)
+            if (thenListen) main.postDelayed({ listenForFollowUp(id) }, 300)
+        }
+    }
+
+    /** Looks it up on the web, then shows and says the answer, with the page it came from. */
+    private fun webSearch(query: String, said: String) {
+        val id = session
+        val name = Llm.name(svc)
+        show(VoiceUi("SEARCHING", live = false, heard = said, text = "✦ Searching the web…", wave = VoiceUi.Wave.THINK, right = name.uppercase()))
+        val context = earlier()
+        Thread {
+            val answer = try {
+                Web.answer(svc, query, context)
+            } catch (e: Exception) {
+                main.post {
+                    if (id != session) return@post
+                    problem(
+                        "SEARCH", e.message ?: "Couldn't search right now", heard = said,
+                        buttons = listOf(VoiceUi.Button("Open in browser", true) { close(); openBrowser(query) }),
+                    )
+                }
+                return@Thread
+            }
+            main.post {
+                if (id != session) return@post
+                remember(said, answer.text)
+                val buttons = ArrayList<VoiceUi.Button>()
+                answer.sources.firstOrNull()?.let { url ->
+                    buttons += VoiceUi.Button("Source", true) { close(); open(url) }
+                }
+                buttons += VoiceUi.Button("More", false) { close(); openBrowser(query) }
+                showAndSay(
+                    VoiceUi(name.uppercase(), live = false, heard = said, text = answer.text, bright = true, buttons = buttons, right = "WEB"),
+                    answer.text, after = 6_000, silentMs = ANSWER_MS, thenListen = true,
+                )
+            }
+        }.start()
+    }
+
+    private fun open(url: String) {
+        try {
+            svc.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun openBrowser(query: String) {
+        try {
+            svc.startActivity(
+                Intent(Intent.ACTION_WEB_SEARCH).putExtra(android.app.SearchManager.QUERY, query).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        } catch (_: Exception) {
+            open("https://www.google.com/search?q=" + android.net.Uri.encode(query))
         }
     }
 
@@ -279,12 +547,15 @@ class Assistant(private val svc: IslandService) {
         when (o) {
             is Commands.Outcome.Done -> {
                 Haptics.tick(svc)
+                remember(said, o.say)
                 showAndSay(VoiceUi("DONE", live = false, heard = said, text = o.say, bright = true), o.say, after = 700, silentMs = 1_800)
             }
             is Commands.Outcome.Answer -> {
-                val name = Llm.name(svc).uppercase()
-                showAndSay(VoiceUi(name, live = false, heard = said, text = o.text, bright = true), o.text, after = 6_000, silentMs = ANSWER_MS)
+                val name = if (Llm.hasKey(svc)) Llm.name(svc).uppercase() else Prefs(svc).wakeName.uppercase()
+                remember(said, o.text)
+                showAndSay(VoiceUi(name, live = false, heard = said, text = o.text, bright = true), o.text, after = 6_000, silentMs = ANSWER_MS, thenListen = true)
             }
+            is Commands.Outcome.Web -> webSearch(o.query, said)
             Commands.Outcome.Song -> svc.talk(song = true)
             is Commands.Outcome.NeedContacts -> problem(
                 "CONTACTS",
@@ -301,8 +572,7 @@ class Assistant(private val svc: IslandService) {
                     "I didn't know what to do with that",
                     heard = said,
                     buttons = listOf(VoiceUi.Button("Search it", true) {
-                        close()
-                        Commands.run(svc, Commands.Action(Commands.Action.Kind.SEARCH, text = said))
+                        if (Llm.hasKey(svc)) webSearch(said, said) else { close(); openBrowser(said) }
                     }),
                 )
                 Speaker.speak(svc, "Sorry, I'm not sure how to do that.")
@@ -431,5 +701,9 @@ class Assistant(private val svc: IslandService) {
         private const val ANSWER_MS = 20_000L
         private const val SONG_MS = 25_000L
         private const val SPEAK_MAX_MS = 40_000L
+        private const val MEMORY_MS = 3 * 60_000L
+        private const val FRAME = 320 // 20 ms
+        private const val END_QUIET_FRAMES = 40 // 0.8 s of quiet ends it
+        private const val MAX_TALK_S = 15
     }
 }
