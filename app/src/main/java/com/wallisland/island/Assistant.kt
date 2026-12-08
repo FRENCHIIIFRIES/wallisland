@@ -189,6 +189,7 @@ class Assistant(private val svc: IslandService) {
         }
         val isFollowUp = followUp
         followUp = false
+        if (!isFollowUp) Trace.start("Listening") else Trace.step("listening for a follow-up")
         reset(finished = false)
         val id = ++session
         svc.micForeground(true)
@@ -348,12 +349,12 @@ class Assistant(private val svc: IslandService) {
         }
         val frame = ShortArray(FRAME)
         val all = ArrayList<ShortArray>()
-        var floor = Float.NaN
+        val nf = NoiseFloor(100) // 2 s of 20 ms frames
         var loudRun = 0
         var quietRun = 0
         var startedAt = -1
         var endAt = -1
-        var anySound = false
+        var firstSound = -1
         rec.startRecording()
         try {
             while (id == session) {
@@ -366,27 +367,21 @@ class Assistant(private val svc: IslandService) {
                 if (got < FRAME) continue
                 all += frame.copyOf()
                 var sum = 0.0
-                for (x in frame) {
-                    if (x.toInt() != 0) anySound = true
-                    sum += x * x.toDouble()
-                }
+                for (x in frame) sum += x * x.toDouble()
                 val e = (10 * log10(sum / FRAME + 1.0)).toFloat()
-                // The room's own level (a fan, traffic) is the baseline: speech has to stand well above it.
-                floor = when {
-                    floor.isNaN() -> e
-                    e < floor -> e
-                    startedAt < 0 -> floor + 0.02f
-                    else -> floor
-                }
                 val i = all.size - 1
+                if (e >= NoiseFloor.SILENCE_DB && firstSound < 0) firstSound = i
+                nf.add(e)
+                val floor = nf.level
                 if (i % 3 == 0) {
-                    val level = ((e - floor) / 30f).coerceIn(0f, 1f)
+                    val level = if (floor.isNaN()) 0f else ((e - floor) / 30f).coerceIn(0f, 1f)
                     main.post { if (id == session) svc.voiceLevel(level) }
                 }
+                // Nothing but digital silence for a second and a half: the mic is being kept from us.
+                if (firstSound < 0 && i * FRAME > RATE * 3 / 2) return null
                 if (startedAt < 0) {
-                    loudRun = if (e > floor + 12f) loudRun + 1 else 0
+                    loudRun = if (!floor.isNaN() && e > floor + 12f) loudRun + 1 else 0
                     if (loudRun >= 4) startedAt = i - 3
-                    if (!anySound && i * FRAME > RATE * 3 / 2) return null
                     if (stopEarly || i * FRAME > RATE.toLong() * waitMs / 1000) return ShortArray(0)
                 } else {
                     quietRun = if (e < floor + 7f) quietRun + 1 else 0
@@ -404,10 +399,13 @@ class Assistant(private val svc: IslandService) {
             rec.release()
         }
         if (startedAt < 0 || endAt < 0) return ShortArray(0)
-        val from = (startedAt - 15).coerceAtLeast(0)
-        val to = (endAt - END_QUIET_FRAMES + 10).coerceIn(from + 1, all.size)
+        // Everything from the first real sound (so the start of what you said is never cut off) to just
+        // after you stopped.
+        val from = firstSound.coerceAtLeast(0)
+        val to = (endAt - END_QUIET_FRAMES + 12).coerceIn(from + 1, all.size)
         val out = ShortArray((to - from) * FRAME)
         for (k in from until to) System.arraycopy(all[k], 0, out, (k - from) * FRAME, FRAME)
+        Trace.step("you stopped talking (${out.size / RATE.toFloat()}s of audio)")
         return out
     }
 
@@ -425,6 +423,7 @@ class Assistant(private val svc: IslandService) {
                 error = e.message
                 null
             }
+            Trace.step(if (text != null) "Whisper: “${text.take(60)}”" else "Whisper failed: $error")
             main.post {
                 if (id != session) return@post
                 when {
@@ -478,6 +477,7 @@ class Assistant(private val svc: IslandService) {
 
     private fun problem(title: String, why: String, retry: Boolean = false, heard: String = "", buttons: List<VoiceUi.Button> = emptyList()) {
         main.removeCallbacks(closer)
+        Trace.step("$title: $why")
         show(VoiceUi(title, live = false, heard = heard, text = why, buttons = buttons, onTap = if (retry) ({ svc.talk(song = false) }) else null))
         closeIn(8_000)
     }
@@ -485,6 +485,7 @@ class Assistant(private val svc: IslandService) {
     /** Rules first (instant, offline), then the AI with a key, else a web search. */
     private fun understand(raw: String, id: Int) {
         val said = raw.replaceFirstChar { it.uppercase() }
+        Trace.step("understanding “${raw.take(50)}”")
         Commands.parse(raw)?.let { return outcome(Commands.run(svc, it), said) }
         if (!Llm.hasKey(svc)) return outcome(Commands.run(svc, Commands.Action(Commands.Action.Kind.SEARCH, text = raw)), said)
         val name = Llm.name(svc)
@@ -492,8 +493,9 @@ class Assistant(private val svc: IslandService) {
         val context = earlier()
         Thread {
             val a = try {
-                Commands.askAi(svc, raw, context)
+                Commands.askAi(svc, raw, context).also { Trace.step("AI chose ${it?.kind ?: "nothing"}") }
             } catch (e: Exception) {
+                Trace.step("AI failed: ${e.message}")
                 main.post { if (id == session) problem(name.uppercase(), e.message ?: "No answer", heard = said) }
                 return@Thread
             }
@@ -537,8 +539,9 @@ class Assistant(private val svc: IslandService) {
         val context = earlier()
         Thread {
             val answer = try {
-                Web.answer(svc, query, context)
+                Web.answer(svc, query, context).also { Trace.step("web answer") }
             } catch (e: Exception) {
+                Trace.step("search failed: ${e.message}")
                 main.post {
                     if (id != session) return@post
                     problem(
@@ -583,6 +586,14 @@ class Assistant(private val svc: IslandService) {
 
     private fun outcome(o: Commands.Outcome, said: String) {
         main.removeCallbacks(closer)
+        Trace.step(
+            when (o) {
+                is Commands.Outcome.Done -> "done: ${o.say}"
+                is Commands.Outcome.Answer -> "answer"
+                is Commands.Outcome.Web -> "searching the web"
+                else -> o.javaClass.simpleName.lowercase()
+            },
+        )
         when (o) {
             is Commands.Outcome.Done -> {
                 Haptics.tick(svc)

@@ -1113,6 +1113,8 @@ class MainActivity : Activity() {
         }
         card.addView(learnedRow)
         card.addView(divider())
+        card.addView(linkRow("Last time", Trace.text() + "\n" + (IslandService.current?.wake?.log ?: "")) { recreate() })
+        card.addView(divider())
         card.addView(toggleRow(
             "Keep listening after answers",
             "After it answers, it listens once more so you can ask a follow-up (“and tomorrow?”) without the wake word",

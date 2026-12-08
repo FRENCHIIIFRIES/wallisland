@@ -98,6 +98,17 @@ object Groq {
      * directions, which keeps it natural and conversational.
      */
     fun speech(ctx: Context, text: String, voice: String): ByteArray {
+        repeat(1) {
+            try {
+                return speechOnce(ctx, text, voice)
+            } catch (e: Gemini.GeminiException) {
+                if (e.message != "No connection to Groq") throw e
+            }
+        }
+        return speechOnce(ctx, text, voice)
+    }
+
+    private fun speechOnce(ctx: Context, text: String, voice: String): ByteArray {
         val key = Prefs(ctx).groqKey.trim()
         if (key.isEmpty()) throw Gemini.GeminiException("No Groq key")
         val body = JSONObject()
@@ -132,6 +143,17 @@ object Groq {
      * billed at 10 seconds minimum, so about a hundredth of a cent per clip). Blocking.
      */
     fun transcribe(ctx: Context, wav: ByteArray, language: String?, prompt: String? = null): String {
+        repeat(1) {
+            try {
+                return transcribeOnce(ctx, wav, language, prompt)
+            } catch (e: Gemini.GeminiException) {
+                if (e.message != "No connection to Groq") throw e
+            }
+        }
+        return transcribeOnce(ctx, wav, language, prompt)
+    }
+
+    private fun transcribeOnce(ctx: Context, wav: ByteArray, language: String?, prompt: String? = null): String {
         val key = Prefs(ctx).groqKey.trim()
         if (key.isEmpty()) throw Gemini.GeminiException("No Groq key")
         val boundary = "----island" + System.nanoTime()
@@ -295,7 +317,22 @@ object Groq {
 
     private fun post(url: String, key: String, body: JSONObject): JSONObject = request(url, key, body)
 
+    /**
+     * One request, tried twice if the connection drops: connections are kept open between requests, and
+     * Groq may have closed an idle one in the meantime.
+     */
     private fun request(url: String, key: String, body: JSONObject?): JSONObject {
+        repeat(2) {
+            try {
+                return requestOnce(url, key, body)
+            } catch (_: java.io.IOException) {
+            }
+        }
+        log = "No connection to Groq"
+        throw Gemini.GeminiException("No connection to Groq")
+    }
+
+    private fun requestOnce(url: String, key: String, body: JSONObject?): JSONObject {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 10_000
         conn.readTimeout = 25_000
@@ -314,9 +351,6 @@ object Groq {
             return JSONObject(text)
         } catch (e: HttpError) {
             throw e
-        } catch (_: java.io.IOException) {
-            log = "No connection to Groq"
-            throw Gemini.GeminiException("No connection to Groq")
         }
     }
 }

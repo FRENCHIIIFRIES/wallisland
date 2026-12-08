@@ -214,7 +214,19 @@ object Gemini {
     private fun post(url: String, key: String, body: JSONObject): JSONObject = request(url, key, body)
 
     /** The key goes in a header rather than the URL, so it never ends up in logs or error messages. */
+    /** One request, tried twice if the connection drops (kept connections can be closed by Google). */
     private fun request(url: String, key: String, body: JSONObject?): JSONObject {
+        repeat(2) {
+            try {
+                return requestOnce(url, key, body)
+            } catch (_: java.io.IOException) {
+            }
+        }
+        log = "No connection to Google"
+        throw GeminiException("No connection to Google")
+    }
+
+    private fun requestOnce(url: String, key: String, body: JSONObject?): JSONObject {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 10_000
         conn.readTimeout = 25_000
@@ -233,9 +245,6 @@ object Gemini {
             return JSONObject(text)
         } catch (e: HttpError) {
             throw e
-        } catch (e: java.io.IOException) {
-            log = "No connection to Google"
-            throw GeminiException("No connection to Google")
         }
     }
 }

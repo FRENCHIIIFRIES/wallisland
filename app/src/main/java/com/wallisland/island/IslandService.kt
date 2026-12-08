@@ -274,11 +274,6 @@ class IslandService : Service(), IslandHub.Listener, IslandView.Host,
             }
             // Put the invisible mic screen up and start once it's there (or carry on without it if it
             // doesn't come up).
-            if (micForegroundActive && Build.VERSION.SDK_INT >= 30) {
-                // Already a microphone service (the wake word): no need for the invisible screen.
-                if (song) assistant.song() else assistant.talk()
-                return@Runnable
-            }
             val mode = if (song) MicActivity.MODE_SONG else MicActivity.MODE_TALK
             pendingMic = mode
             if (!MicActivity.start(this, mode)) pendingMic = null

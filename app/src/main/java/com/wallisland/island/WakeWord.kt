@@ -163,7 +163,7 @@ class WakeWord(private val svc: IslandService) {
         // Small reads (50 ms) so the name is noticed as soon as it's said.
         val buf = ShortArray(800)
         var zeros = 0
-        var floor = Float.NaN
+        val nf = NoiseFloor(40) // 2 s of 50 ms reads
         // Capture: where it starts, the last moment of speech, and how much speech there's been.
         var capFrom = -1L
         var lastSpeech = 0L
@@ -188,20 +188,22 @@ class WakeWord(private val svc: IslandService) {
                 zeros = if (allZero) zeros + n else 0
                 if (zeros > RATE * 3) log = "Hearing only silence: the phone is keeping the mic from the island. Open Wallisland once."
                 val e = (10 * kotlin.math.log10(sum / n + 1.0)).toFloat()
+                nf.add(e)
+                val floor = nf.level
 
                 if (capFrom >= 0) {
                     // Capturing: the rest of the sentence, until a pause.
-                    val loud = e > floor + 12f
+                    val loud = !floor.isNaN() && e > floor + 12f
                     if (loud) {
                         lastSpeech = fed
                         speechSamples += n
                     }
-                    level(((e - floor) / 30f).coerceIn(0f, 1f))
+                    level(if (floor.isNaN()) 0f else ((e - floor) / 30f).coerceIn(0f, 1f))
                     val quiet = fed - lastSpeech
                     val total = fed - capFrom
                     // More than just the name was said: a short pause ends it. Just the name: wait a bit
                     // longer for the rest.
-                    val said = speechSamples > RATE
+                    val said = speechSamples > RATE / 4
                     val done = captureStop || total > RATE * MAX_CAPTURE_S ||
                         (said && quiet > RATE * 7 / 10) || (!said && quiet > RATE * 5 / 2)
                     if (done) {
@@ -211,12 +213,8 @@ class WakeWord(private val svc: IslandService) {
                     continue
                 }
 
-                // Waiting for the name. The room's own level (a fan) is the baseline for "speech".
-                floor = when {
-                    floor.isNaN() -> e
-                    e < floor -> e
-                    else -> floor + 0.01f
-                }
+                // Waiting for the name: only the recogniser's settled result counts (its running guesses
+                // flicker onto the name far too easily).
                 if (rec.acceptWaveForm(buf, n)) {
                     val hit = parse(rec.result, name, minConf) ?: continue
                     if (!hit.atStart) continue
@@ -226,24 +224,17 @@ class WakeWord(private val svc: IslandService) {
                         break
                     }
                     var from = (hit.start * RATE).toLong() - RATE / 4
-                    if (from < fed - ring.size || from > fed) from = fed - RATE * 2
+                    if (from < fed - ring.size || from > fed) from = fed - RATE * 3
+                    beginCapture(shown)
+                    if (hit.uttEnd - hit.end > 0.35) {
+                        // "Emma, what's the weather": the whole request is already in, and you've paused.
+                        clip = slice(ring, fed, from, fed)
+                        break
+                    }
+                    // Just the name so far: keep listening for the rest.
                     capFrom = from
                     lastSpeech = fed
-                    speechSamples = ((hit.uttEnd - hit.start) * RATE).toLong().coerceAtLeast(0)
-                    beginCapture(shown)
-                } else if (verify) {
-                    // The name usually shows up in the running guess well before the pause after it.
-                    val partial = try {
-                        JSONObject(rec.partialResult).optString("partial")
-                    } catch (_: Exception) {
-                        ""
-                    }
-                    if (partial.split(' ').firstOrNull { it.isNotBlank() } == name) {
-                        capFrom = fed - RATE * 3 / 2
-                        lastSpeech = fed
-                        speechSamples = RATE / 2L
-                        beginCapture(shown)
-                    }
+                    speechSamples = 0
                 }
             }
         } catch (_: Exception) {
@@ -269,6 +260,7 @@ class WakeWord(private val svc: IslandService) {
 
     /** Heard the name: the island opens listening at once, and the connection to Groq gets ready. */
     private fun beginCapture(shown: String) {
+        Trace.start("Heard “$shown”")
         capturing = true
         captureStop = false
         last = "heard “$shown”"
@@ -283,12 +275,15 @@ class WakeWord(private val svc: IslandService) {
 
     /** The name and the rest of the sentence: Whisper writes it down and checks the name is really there. */
     private fun finishCapture(clip: ShortArray, name: String, shown: String) {
+        Trace.step("recorded ${clip.size / RATE.toFloat()}s")
         main.post { svc.wakeUnderstanding() }
         val said = try {
             Groq.transcribe(svc, SongId.wav(bytes(clip), RATE), whisperLanguage(), Vocab.prompt(svc))
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Trace.step("Whisper failed: ${e.message}")
             null
         }
+        if (said != null) Trace.step("Whisper: “${said.take(60)}”")
         when {
             // No connection: open the assistant to listen the usual way.
             said == null -> main.post { svc.wakeResult("") }
