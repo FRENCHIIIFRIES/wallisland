@@ -124,8 +124,6 @@ object Groq {
             throw e
         } catch (_: java.io.IOException) {
             throw Gemini.GeminiException("No connection to Groq")
-        } finally {
-            conn.disconnect()
         }
     }
 
@@ -167,8 +165,6 @@ object Groq {
             throw e
         } catch (_: java.io.IOException) {
             throw Gemini.GeminiException("No connection to Groq")
-        } finally {
-            conn.disconnect()
         }
     }
 
@@ -205,6 +201,19 @@ object Groq {
         if (text.isBlank()) throw Gemini.GeminiException("Empty answer from Groq")
         log = "Searched with $model"
         return text to Web.urls(message.opt("executed_tools"), text)
+    }
+
+    /**
+     * Opens the connection to Groq ahead of time (while you're still talking), so the real request doesn't
+     * wait for the handshake. Connections are kept and reused between requests. Blocking; errors ignored.
+     */
+    fun warm(ctx: Context) {
+        val key = Prefs(ctx).groqKey.trim()
+        if (key.isEmpty()) return
+        try {
+            request("$BASE/models", key, null)
+        } catch (_: Exception) {
+        }
     }
 
     /** Checks a pasted key by listing its models. Blocking. Returns the model it picked. */
@@ -308,8 +317,6 @@ object Groq {
         } catch (_: java.io.IOException) {
             log = "No connection to Groq"
             throw Gemini.GeminiException("No connection to Groq")
-        } finally {
-            conn.disconnect()
         }
     }
 }

@@ -198,11 +198,11 @@ object Commands {
               for NAVIGATE; the song, artist or playlist for PLAY_SEARCH; "name|message" for TEXT and REPLY (name
               may be empty for REPLY, meaning the latest message); a name or empty for READ_MESSAGES; the label for
               ALARM; and for ANSWER the answer itself.
-            Use SEARCH for anything that needs current or looked-up information: news, sports, weather somewhere,
-            prices, opening hours, people, recent events, or any fact you aren't certain of. It will be searched on
-            the web and answered for them.
-            Use ANSWER for general knowledge, maths, conversions, definitions, advice and chat: reply in the
-            language they used, in at most three short spoken sentences, plain text, friendly.
+            Prefer ANSWER whenever you can: general knowledge, history, science, maths, conversions, definitions,
+            how-to, advice, recommendations and chat. Reply in the language they used, in at most three short
+            spoken sentences, plain text, friendly. Searching is slow, so use SEARCH only for things that change
+            or are recent: news, live scores and results, weather somewhere other than here, prices, opening
+            hours, schedules, or events after your knowledge.
             Today is ${java.text.DateFormat.getDateInstance(java.text.DateFormat.FULL).format(java.util.Date())}.
         """.trimIndent()
         val schema = JSONObject()

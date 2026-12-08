@@ -273,15 +273,16 @@ object Speaker {
      */
     private fun speakNatural(ctx: Context, text: String, done: (() -> Unit)?) {
         val gen = naturalGen
-        val parts = chunks(text, 190)
+        val parts = speechParts(text)
         val voice = Prefs(ctx).naturalVoiceName
         val files = java.util.concurrent.atomic.AtomicReferenceArray<java.io.File?>(parts.size)
         val failed = java.util.concurrent.atomic.AtomicReference<String?>(null)
         speaking = true
         duck(ctx)
-        worker.execute {
-            for ((i, part) in parts.withIndex()) {
-                if (gen != naturalGen) break
+        // Two pieces are made at a time, so the next one is usually ready before the current one ends.
+        for ((i, part) in parts.withIndex()) {
+            fetcher.execute {
+                if (gen != naturalGen || failed.get() != null) return@execute
                 try {
                     val wav = Groq.speech(ctx, part, voice)
                     val f = java.io.File(ctx.cacheDir, "voice-$gen-$i.wav")
@@ -289,7 +290,6 @@ object Speaker {
                     files.set(i, f)
                 } catch (e: Exception) {
                     failed.set(e.message ?: "error")
-                    break
                 }
             }
         }
@@ -340,6 +340,21 @@ object Speaker {
             }.start()
         }
         play(0)
+    }
+
+    private val fetcher = java.util.concurrent.Executors.newFixedThreadPool(2)
+
+    /**
+     * Pieces for the natural voice: the first sentence on its own (short, so speaking starts sooner), then
+     * the rest in pieces of up to 190 characters.
+     */
+    fun speechParts(text: String): List<String> {
+        val all = chunks(text, 190)
+        if (all.isEmpty()) return all
+        val first = all[0]
+        val cut = Regex("(?<=[.!?;:])\\s+").find(first)?.range?.first ?: return all
+        if (cut < 20 || cut > 120) return all
+        return listOf(first.substring(0, cut).trim(), first.substring(cut).trim()).filter { it.isNotEmpty() } + all.drop(1)
     }
 
     /** Splits text into pieces of at most [max] characters, at sentence ends where possible. */

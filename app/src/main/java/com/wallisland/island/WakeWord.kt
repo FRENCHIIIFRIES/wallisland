@@ -64,6 +64,11 @@ class WakeWord(private val svc: IslandService) {
             main.postDelayed(check, 1_000)
             return
         }
+        // Mid-sentence after the name: leave it be.
+        if (capturing) {
+            main.postDelayed(check, CHECK_MS)
+            return
+        }
         val why = svc.wakeBlocked()
         if (why == null && !running) start()
         if (why != null && running) stop()
@@ -116,6 +121,20 @@ class WakeWord(private val svc: IslandService) {
         }
     }
 
+    /** Recording what's said after the name, right now. */
+    @Volatile var capturing = false
+        private set
+
+    /** Tapped while capturing: stop and use what's been said so far. */
+    @Volatile private var captureStop = false
+
+    /** The card was swiped away while capturing: drop it. */
+    fun abortCapture() {
+        if (!capturing) return
+        capturing = false
+        running = false
+    }
+
     @android.annotation.SuppressLint("MissingPermission") // Checked in start().
     private fun loop(name: String, shown: String, verify: Boolean, minConf: Double) {
         val rec = try {
@@ -138,11 +157,18 @@ class WakeWord(private val svc: IslandService) {
             running = false
             return
         }
-        // The last few seconds of sound, to send the moment (and the rest of the sentence) to Whisper.
+        // The last few seconds of sound: the name, and whatever is said after it, go to Whisper from here.
         val ring = ShortArray(RATE * RING_SECONDS)
         var fed = 0L
-        val buf = ShortArray(1600)
+        // Small reads (50 ms) so the name is noticed as soon as it's said.
+        val buf = ShortArray(800)
         var zeros = 0
+        var floor = Float.NaN
+        // Capture: where it starts, the last moment of speech, and how much speech there's been.
+        var capFrom = -1L
+        var lastSpeech = 0L
+        var speechSamples = 0L
+        var clip: ShortArray? = null
         try {
             mic.startRecording()
             listening = true
@@ -151,42 +177,72 @@ class WakeWord(private val svc: IslandService) {
                 val n = mic.read(buf, 0, buf.size)
                 if (n <= 0) continue
                 var allZero = true
+                var sum = 0.0
                 for (i in 0 until n) {
-                    if (buf[i].toInt() != 0) allZero = false
-                    ring[((fed + i) % ring.size).toInt()] = buf[i]
+                    val x = buf[i]
+                    if (x.toInt() != 0) allZero = false
+                    sum += x * x.toDouble()
+                    ring[((fed + i) % ring.size).toInt()] = x
                 }
                 fed += n
                 zeros = if (allZero) zeros + n else 0
                 if (zeros > RATE * 3) log = "Hearing only silence: the phone is keeping the mic from the island. Open Wallisland once."
-                if (!rec.acceptWaveForm(buf, n)) continue
-                val hit = parse(rec.result, name, minConf) ?: continue
-                if (hit.atStart) {
-                    // The name: check it (and write down anything said after it) before waking.
-                    var from = (hit.start * RATE).toLong() - RATE / 5
-                    var to = maxOf((hit.end * RATE).toLong(), (hit.uttEnd * RATE).toLong()) + RATE / 4
-                    // If the timings don't line up with what's in the buffer, take the last few seconds.
-                    if (to <= from || to > fed + RATE || from < fed - ring.size) {
-                        to = fed
-                        from = fed - RATE * 3
+                val e = (10 * kotlin.math.log10(sum / n + 1.0)).toFloat()
+
+                if (capFrom >= 0) {
+                    // Capturing: the rest of the sentence, until a pause.
+                    val loud = e > floor + 12f
+                    if (loud) {
+                        lastSpeech = fed
+                        speechSamples += n
                     }
-                    val clip = slice(ring, fed, from, to.coerceAtMost(fed))
+                    level(((e - floor) / 30f).coerceIn(0f, 1f))
+                    val quiet = fed - lastSpeech
+                    val total = fed - capFrom
+                    // More than just the name was said: a short pause ends it. Just the name: wait a bit
+                    // longer for the rest.
+                    val said = speechSamples > RATE
+                    val done = captureStop || total > RATE * MAX_CAPTURE_S ||
+                        (said && quiet > RATE * 7 / 10) || (!said && quiet > RATE * 5 / 2)
+                    if (done) {
+                        clip = slice(ring, fed, capFrom, fed - (quiet - RATE / 4).coerceAtLeast(0))
+                        break
+                    }
+                    continue
+                }
+
+                // Waiting for the name. The room's own level (a fan) is the baseline for "speech".
+                floor = when {
+                    floor.isNaN() -> e
+                    e < floor -> e
+                    else -> floor + 0.01f
+                }
+                if (rec.acceptWaveForm(buf, n)) {
+                    val hit = parse(rec.result, name, minConf) ?: continue
+                    if (!hit.atStart) continue
                     if (!verify) {
+                        // No Whisper to write down the rest: open the assistant to listen.
                         woke("")
                         break
                     }
-                    val said = try {
-                        Groq.transcribe(svc, SongId.wav(bytes(clip), RATE), whisperLanguage())
+                    var from = (hit.start * RATE).toLong() - RATE / 4
+                    if (from < fed - ring.size || from > fed) from = fed - RATE * 2
+                    capFrom = from
+                    lastSpeech = fed
+                    speechSamples = ((hit.uttEnd - hit.start) * RATE).toLong().coerceAtLeast(0)
+                    beginCapture(shown)
+                } else if (verify) {
+                    // The name usually shows up in the running guess well before the pause after it.
+                    val partial = try {
+                        JSONObject(rec.partialResult).optString("partial")
                     } catch (_: Exception) {
-                        null
+                        ""
                     }
-                    when {
-                        // No connection: trust the recogniser.
-                        said == null -> { woke(""); break }
-                        saysName(said, name) -> { woke(afterName(said, name)); break }
-                        else -> {
-                            last = "ignored “${said.take(30)}”"
-                            onHeard?.invoke("Heard “$shown”? Groq says it was “$said”, so it stayed asleep.")
-                        }
+                    if (partial.split(' ').firstOrNull { it.isNotBlank() } == name) {
+                        capFrom = fed - RATE * 3 / 2
+                        lastSpeech = fed
+                        speechSamples = RATE / 2L
+                        beginCapture(shown)
                     }
                 }
             }
@@ -201,6 +257,52 @@ class WakeWord(private val svc: IslandService) {
             rec.close()
             listening = false
             running = false
+        }
+        val got = clip
+        if (got != null && capturing) finishCapture(got, name, shown)
+        capturing = false
+    }
+
+    private fun level(v: Float) {
+        main.post { svc.voiceLevel(v) }
+    }
+
+    /** Heard the name: the island opens listening at once, and the connection to Groq gets ready. */
+    private fun beginCapture(shown: String) {
+        capturing = true
+        captureStop = false
+        last = "heard “$shown”"
+        onHeard?.invoke("✓ Heard the name, listening…")
+        main.post {
+            wokeAt = android.os.SystemClock.elapsedRealtime()
+            Haptics.tick(svc)
+            svc.wakeCapturing { captureStop = true }
+        }
+        worker.execute { Groq.warm(svc) }
+    }
+
+    /** The name and the rest of the sentence: Whisper writes it down and checks the name is really there. */
+    private fun finishCapture(clip: ShortArray, name: String, shown: String) {
+        main.post { svc.wakeUnderstanding() }
+        val said = try {
+            Groq.transcribe(svc, SongId.wav(bytes(clip), RATE), whisperLanguage(), Vocab.prompt(svc))
+        } catch (_: Exception) {
+            null
+        }
+        when {
+            // No connection: open the assistant to listen the usual way.
+            said == null -> main.post { svc.wakeResult("") }
+            saysName(said, name) -> {
+                val command = afterName(said, name)
+                last = "woke" + if (command.isNotBlank()) " for “${command.take(30)}”" else ""
+                onHeard?.invoke("✓ Woke" + if (command.isNotBlank()) ": “$command”" else ".")
+                main.post { svc.wakeResult(command) }
+            }
+            else -> {
+                last = "ignored “${said.take(30)}”"
+                onHeard?.invoke("Heard “$shown”? Groq says it was “$said”, so it went back to sleep.")
+                main.post { svc.wakeResult(null) }
+            }
         }
     }
 
@@ -266,7 +368,8 @@ class WakeWord(private val svc: IslandService) {
 
     companion object {
         private const val RATE = 16_000
-        private const val RING_SECONDS = 12
+        private const val RING_SECONDS = 14
+        private const val MAX_CAPTURE_S = 12
         private const val CHECK_MS = 3_000L
 
         /** Samples [from, to) of the stream (counted from the start), out of the ring buffer. */

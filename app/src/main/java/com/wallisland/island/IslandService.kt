@@ -274,6 +274,11 @@ class IslandService : Service(), IslandHub.Listener, IslandView.Host,
             }
             // Put the invisible mic screen up and start once it's there (or carry on without it if it
             // doesn't come up).
+            if (micForegroundActive && Build.VERSION.SDK_INT >= 30) {
+                // Already a microphone service (the wake word): no need for the invisible screen.
+                if (song) assistant.song() else assistant.talk()
+                return@Runnable
+            }
             val mode = if (song) MicActivity.MODE_SONG else MicActivity.MODE_TALK
             pendingMic = mode
             if (!MicActivity.start(this, mode)) pendingMic = null
@@ -284,7 +289,7 @@ class IslandService : Service(), IslandHub.Listener, IslandView.Host,
                 }
             }, if (pendingMic == null) 0L else 1_200L)
         }
-        if (wasListening) main.postDelayed(go, 250) else go.run()
+        if (wasListening) main.postDelayed(go, 120) else go.run()
     }
 
     // ---- Wake word -----------------------------------------------------------------------------------------
@@ -323,6 +328,16 @@ class IslandService : Service(), IslandHub.Listener, IslandView.Host,
         }
         assistant.command(command)
     }
+
+    /** The wake word heard the name and is recording the rest: the island shows it listening. */
+    fun wakeCapturing(stop: () -> Unit) {
+        if (island?.canShowVoice() == true) assistant.wakeListening(stop)
+    }
+
+    fun wakeUnderstanding() = assistant.wakeUnderstanding()
+
+    /** What came after the name: null = it wasn't the name after all, "" = just the name. */
+    fun wakeResult(command: String?) = assistant.wakeResult(command)
 
     fun showVoice(v: VoiceUi?) {
         island?.showVoice(v)

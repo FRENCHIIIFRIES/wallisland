@@ -236,8 +236,6 @@ object Gemini {
         } catch (e: java.io.IOException) {
             log = "No connection to Google"
             throw GeminiException("No connection to Google")
-        } finally {
-            conn.disconnect()
         }
     }
 }

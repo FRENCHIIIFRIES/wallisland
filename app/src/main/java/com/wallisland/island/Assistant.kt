@@ -75,6 +75,8 @@ class Assistant(private val svc: IslandService) {
         // Swiped away while it was still waiting for words: a wake word false alarm, probably.
         val v = ui
         if (v != null && v.live && v.heard.isBlank()) svc.wake.falseAlarm()
+        svc.wake.abortCapture()
+        wakeSession = -1
         reset(finished = true)
     }
 
@@ -127,6 +129,41 @@ class Assistant(private val svc: IslandService) {
     private fun earlier(): String {
         if (System.currentTimeMillis() - lastTurnAt > MEMORY_MS) turns.clear()
         return turns.joinToString("\n") { "You: ${it.first}\nAssistant: ${it.second}" }
+    }
+
+    /** Which session the wake word's capture belongs to (a closed card ignores late results). */
+    private var wakeSession = -1
+
+    /** The wake word heard the name and is recording what follows: show it listening. */
+    fun wakeListening(stop: () -> Unit) {
+        reset(finished = false)
+        wakeSession = ++session
+        followUp = false
+        show(VoiceUi("LISTENING", live = true, text = "Listening…", wave = VoiceUi.Wave.LISTEN, onTap = stop))
+    }
+
+    fun wakeUnderstanding() {
+        if (session != wakeSession) return
+        svc.voiceLevel(0f)
+        show(VoiceUi("LISTENING", live = false, text = "✦ Understanding…", wave = VoiceUi.Wave.THINK, right = "WHISPER"))
+    }
+
+    /** What came after the name: null = it wasn't the name (close quietly), "" = just the name (listen). */
+    fun wakeResult(command: String?) {
+        if (session != wakeSession) return
+        wakeSession = -1
+        when {
+            // Not the name after all: close without counting it as a false alarm.
+            command == null -> reset(finished = true)
+            command.isBlank() -> {
+                followUp = true
+                svc.talk(song = false)
+            }
+            else -> {
+                svc.wake.confirmed()
+                command(command)
+            }
+        }
     }
 
     /** Something said in the same breath as the wake word: do it, no listening needed. */
@@ -272,6 +309,8 @@ class Assistant(private val svc: IslandService) {
     private fun listenWhisper(id: Int) {
         stopEarly = false
         val followUp = quietFollowUp
+        // Open the connection to Groq while you talk, so the transcription doesn't wait for it.
+        Thread { Groq.warm(svc) }.start()
         Thread {
             val pcm = try {
                 recordUtterance(id, if (followUp) 5_000 else 7_000)
@@ -703,7 +742,7 @@ class Assistant(private val svc: IslandService) {
         private const val SPEAK_MAX_MS = 40_000L
         private const val MEMORY_MS = 3 * 60_000L
         private const val FRAME = 320 // 20 ms
-        private const val END_QUIET_FRAMES = 40 // 0.8 s of quiet ends it
+        private const val END_QUIET_FRAMES = 35 // 0.7 s of quiet ends it
         private const val MAX_TALK_S = 15
     }
 }
